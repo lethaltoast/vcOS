@@ -16,27 +16,39 @@ Hold **DPAD Up** to bring up your scanner and every nearby pedestrian and vehicl
 
 Scan any nearby NPC on the streets of Leonida to uncover their generated name, occupation, age, emotion icon, and an outrageous recent update.
 
-| Briella Pineiro | Emersyn Seward |
-| :---: | :---: |
-| ![Briella Pineiro Profiler](docs/media/ped-profile-briella.jpg) | ![Emersyn Seward Profiler](docs/media/ped-profile-emersyn.jpg) |
+![Pedestrian profile example](docs/media/ped-profile-briella.jpg)
 
-| Rhiannon Moyer | Bianca Zarate |
-| :---: | :---: |
-| ![Rhiannon Moyer Profiler](docs/media/ped-profile-rhiannon.jpg) | ![Bianca Zarate Profiler](docs/media/ped-profile-bianca.jpg) |
+![Pedestrian profile example](docs/media/ped-profile-emersyn.jpg)
+
+![Pedestrian profile example](docs/media/ped-profile-rhiannon.jpg)
+
+![Pedestrian profile example](docs/media/ped-profile-bianca.jpg)
 
 ### Hacking in Action
 
-| Skim Cash &amp; Crypto Drain | Panic / Flee |
-| :---: | :---: |
-| ![Skim Cash / Crypto Drain](docs/media/skim-money.gif) | ![Panic / Flee](docs/media/panic-flee.gif) |
+#### Skim Cash &amp; Crypto Drain
 
-| Remote Control Driving | Force-Eject All |
-| :---: | :---: |
-| ![RC Drive](docs/media/vehicle-remote.gif) | ![Eject All](docs/media/vehicle-eject.gif) |
+![Skim Cash / Crypto Drain](docs/media/skim-money.gif)
 
-| Random Spin Out | Compact Vehicle Link Card |
-| :---: | :---: |
-| ![Spin Out](docs/media/vehicle-spin-out.gif) | ![Vehicle Link](docs/media/vehicle-link.jpg) |
+#### Panic / Flee
+
+![Panic / Flee](docs/media/panic-flee.gif)
+
+#### Remote Control Driving
+
+![RC Drive](docs/media/vehicle-remote.gif)
+
+#### Force-Eject All
+
+![Eject All](docs/media/vehicle-eject.gif)
+
+#### Random Spin Out
+
+![Spin Out](docs/media/vehicle-spin-out.gif)
+
+#### Compact Vehicle Link Card
+
+![Vehicle Link](docs/media/vehicle-link.jpg)
 
 ---
 
