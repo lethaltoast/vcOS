@@ -1790,28 +1790,16 @@ vise.on_tick(function(dt: number)
         STATE.dpad_triggered = false
     end
 
-    -- Poll native phone state for diagnostics & auto-close (do NOT use st == 9 as a trigger,
-    -- because GTA VI briefly hits st == 9 when pulling out the normal phone!)
+    -- Poll native phone state for diagnostics only (in WAiNK scanner mode,
+    -- MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE drops to false after ~0.5s while WAiNK stays open!)
     local _ = is_waink_state(me)
 
     if STATE.waink_latched or STATE.waink_hook_active then
-        if STATE.last_phone_active then
-            STATE.saw_phone_active_in_waink = true
-        elseif STATE.saw_phone_active_in_waink and STATE.rc_veh == "" then
-            -- Phone was put away (sprint, combat, B, cutscene, etc.) -> close vcOS immediately
-            STATE.waink_latched = false
-            STATE.waink_hook_active = false
-            STATE.saw_phone_active_in_waink = false
-            STATE.hack_menu_open = false
-            log("waink_latch: cleared (phone stowed)")
-        end
-
         if STATE.b_consumed_rc then
             STATE.b_consumed_rc = false
         elseif STATE.rc_veh == "" and (pad_just_pressed("B") or key_just_pressed("BACKSPACE")) then
             STATE.waink_latched = false
             STATE.waink_hook_active = false
-            STATE.saw_phone_active_in_waink = false
             STATE.hack_menu_open = false
             toast("vcOS WAiNK: OFF")
         elseif has_native("PED::IS_PED_IN_ANY_VEHICLE") then
@@ -1820,7 +1808,6 @@ vise.on_tick(function(dt: number)
             if okv and in_v == true then
                 STATE.waink_latched = false
                 STATE.waink_hook_active = false
-                STATE.saw_phone_active_in_waink = false
                 STATE.hack_menu_open = false
                 STATE.rc_veh = ""
                 log("waink_latch: cleared (entered vehicle)")
