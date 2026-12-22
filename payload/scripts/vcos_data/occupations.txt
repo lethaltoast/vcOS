@@ -1,0 +1,899 @@
+# vcOS Occupations — grouped by Kerosene ped category ([Category])
+# Short, punchy, vague enough to fit any ped in the category.
+
+[Default]
+Barista
+Taxi Driver
+OnlyFans Manager
+Crypto Daytrader
+Pool Cleaner
+Influencer
+Bail Bondsman
+SoundCloud Rapper
+Tattoo Artist
+Parking Enforcement
+Used Car Salesman
+Chiropractor
+Personal Trainer
+Food Truck Chef
+Unemployed
+NEET
+Twitch Mod
+Pawn Shop Clerk
+Bartender
+DMV Clerk
+Line Cook
+Real Estate Agent
+Barber
+Tow Truck Driver
+Dominatrix
+Professional Cuck
+Insurance Adjuster
+Discord Kitten
+Subreddit Mod
+Telemarketer
+Crypto Scammer
+Dropshipper
+TikTok Cretin
+Life Coach
+Dog Walker
+Plasma Donor
+Sperm Donor
+Bounty Hunter
+Private Investigator
+Repo Man
+Process Server
+Plumber
+Electrician
+Day Laborer
+Warehouse Worker
+Delivery Driver
+Flea Market Vendor
+Vape Shop Clerk
+Budtender
+MLM Rep
+Timeshare Salesman
+Car Wash Attendant
+Gas Station Clerk
+Liquor Store Cashier
+Night Shift Cashier
+Bouncer
+Sportsbook Clerk
+Ticket Scalper
+Thrift Store Worker
+Scrap Metal Collector
+Dumpster Diver
+Forklift Operator
+Garbage Collector
+Septic Tank Pumper
+Pest Control Tech
+Animal Control
+Dog Groomer
+Landscaper
+Gravedigger
+Morgue Attendant
+Funeral Director
+Taxidermist
+Nail Tech
+Slag
+Massage Therapist
+Tarot Reader
+Psychic
+Phone Sex Operator
+Cam Model
+Feet Pic Seller
+Sugar Baby
+Escort
+Adult Store Clerk
+Peep Show Cleaner
+Party Clown
+Sign Spinner
+Mascot
+Tour Guide
+Alligator Wrestler
+Taxi Driver
+Party Bus Driver
+Security Guard
+Mall Cop
+Substitute Teacher
+Yoga Instructor
+Accountant
+Tax Preparer
+Paralegal
+Collections Agent
+HR Rep
+Claims Adjuster
+IT Helpdesk
+Data Entry Clerk
+Librarian
+Podcaster
+YouTuber
+Streamer
+Voice Actor
+Commercial Extra
+Stunt Double
+Casino Dealer
+Poker Player
+Bookie
+Loan Shark
+Counterfeiter
+Identity Thief
+Mercenary
+Lifeinvader Mod
+Weazel News Intern
+Dynasty 8 Realtor
+Ammu-Nation Clerk
+Cluckin' Bell Cashier
+Burger Shot Fry Cook
+Sprunk Delivery Guy
+Bean Machine Barista
+Trust Fund Kid
+Nepo Baby
+Basement Dweller
+Simp
+Findom Paypig
+Ex-Con
+Parolee
+Meth Cook
+Xanax Reseller
+Steroid Dealer
+Back-Alley Surgeon
+Garage BBL Tech
+Furry Suit Maker
+Hentai Translator
+Dungeon Master
+Used Panty Seller
+Bathwater Bottler
+Broke Sugar Daddy
+Squatter
+Couch Surfer
+Panhandler
+Cult Member
+Doomsday Prepper
+Flat Earther
+Ghost Hunter
+Sovereign Citizen
+HOA President
+Small Claims Regular
+Catfish
+Reality TV Reject
+Paparazzi
+Coupon Clipper
+Copper Wire Thief
+Porch Pirate
+Shoplifter
+Bootleg DVD Guy
+Mixtape Peddler
+Street Preacher
+Mall Santa
+Ice Cream Driver
+Carny
+Cosplayer
+E-Girl
+ASMR Whisperer
+Mukbang Eater
+Side Chick
+Homewrecker
+Mumble Rapper
+Groupie
+Drug Mule
+Getaway Driver
+Pickpocket
+Con Artist
+Street Magician
+Village Idiot
+Town Drunk
+Scratch-Off Addict
+Street Racer
+Drift Kid
+Outlaw Biker
+Biker Prospect
+Weed Trimmer
+Crackhead
+Tweaker
+Junkie
+Vagrant
+Van Lifer
+Crypto Bro
+AI Prompt Engineer
+Discord Admin
+Gold Farmer
+Hacker
+Doxxer
+Swatter
+Keyboard Warrior
+Furry Artist
+NSFW Animator
+Graffiti Artist
+Tagger
+Oil Rig Worker
+Phone Repair Guy
+Probation Officer
+Prison Guard
+Bailiff
+Bodyguard
+Bank Teller
+Mortgage Broker
+Stockbroker
+Politician
+Lobbyist
+Informant
+Snitch
+
+[Beach & Water]
+Lifeguard
+Jet Ski Instructor
+Yacht Deckhand
+Surf Shop Clerk
+Parasail Operator
+Sunscreen Influencer
+Umbrella Rental Guy
+Boardwalk Vendor
+Scuba Instructor
+Snorkel Guide
+Shark Cage Operator
+Dolphin Trainer
+Metal Detectorist
+Coast Guard Aux
+Harbor Master
+Boat Cleaner
+Marina Attendant
+Surfboard Shaper
+Kayak Guide
+Paddleboard Coach
+Party Boat Host
+Booze Cruise DJ
+Bikini Judge
+Spring Break Host
+Cabana Boy
+Poolside Runner
+Towel Boy
+Beach Bum
+Trash Picker
+Charter Captain
+First Mate
+Yacht Stewardess
+Superyacht Chef
+Beach Photographer
+Volleyball Ref
+Beach Yoga Coach
+Sand Sculptor
+Hair Braider
+Henna Artist
+Airbrush Artist
+Coconut Vendor
+Shaved Ice Guy
+Fish Taco Worker
+Aloe Applier
+Speedo Model
+Marine Patrol
+Pool Party Host
+Beach Bar Tender
+Tiki Hut Server
+Fire Dancer
+Boat Mechanic
+Water Taxi Driver
+Airboat Guide
+Banana Boat Driver
+Tour Boat Captain
+Resort Director
+Cruise Ship Staff
+Maritime Smuggler
+Mermaid Performer
+Shark Mascot
+Flip-Flop Vendor
+Sunglasses Clerk
+Kite Seller
+Beach Officiant
+Deep Sea Diver
+Salvage Diver
+Treasure Hunter
+Fisherman
+Shrimp Boat Crew
+Crab Fisherman
+Dockworker
+Bikini Waxer
+Sunburn Peeler
+Nude Beach Regular
+Boardwalk Tweaker
+Drug Boat Driver
+Go-Fast Captain
+Narco Sub Pilot
+Square Grouper Guy
+Coastline Lookout
+Dockside Extortionist
+Yacht Party Crasher
+BUI Arrestee
+
+[Police & Law]
+Vice Patrol Officer
+Traffic Cop
+Evidence Clerk
+Internal Affairs
+K9 Handler
+SWAT Breacher
+SWAT Sniper
+Homicide Detective
+Vice Detective
+Narcotics Officer
+Robbery Detective
+Cybercrime Unit
+Forensics Tech
+CSI
+Polygraph Examiner
+Watch Commander
+Precinct Captain
+Chief of Police
+Sheriff's Deputy
+County Sheriff
+State Trooper
+Highway Patrol
+Motorcycle Cop
+Bicycle Cop
+Beat Cop
+Rookie Cop
+Mall Security
+Campus Police
+Park Ranger
+Game Warden
+DEA Agent
+ATF Agent
+FBI Agent
+US Marshal
+Secret Service
+CIA Case Officer
+ICE Agent
+Border Patrol
+Customs Officer
+TSA Supervisor
+Court Bailiff
+Process Server
+Fugitive Recovery
+Gang Unit Cop
+Undercover Narc
+CI Handler
+Wiretap Tech
+PD Drone Pilot
+PD Heli Pilot
+Bomb Squad
+Hostage Negotiator
+911 Dispatcher
+Booking Officer
+Jailer
+Correctional Guard
+Prison Bus Driver
+Property Clerk
+Armorer
+Police Union Rep
+District Attorney
+Public Defender
+Defense Attorney
+Ambulance Chaser
+Traffic Judge
+Criminal Judge
+Court Reporter
+Court Clerk
+Coroner
+Medical Examiner
+Autopsy Tech
+Criminal Profiler
+Parole Officer
+Probation Officer
+Ankle Monitor Tech
+Riot Police
+DUI Checkpoint
+Meter Maid
+Code Enforcement
+Building Inspector
+Health Inspector
+Fire Marshal
+Dirty Cop
+Crooked Detective
+Bribe Taker
+Evidence Stealer
+Bodycam Off Tech
+Desk Duty Regular
+Speed Trap Cop
+Donut Tester
+IA Rat
+Vice Decoy
+John Sting Cop
+NOOSE Agent
+FIB Agent
+IAA Operative
+BCSD Deputy
+VCPD Sergeant
+LSPD Patrol
+
+[Gangs]
+Street Lookout
+Chop Shop Mechanic
+Burner Phone Dealer
+Enforcer
+Drug Mule
+Traphouse Manager
+Stash House Guard
+Weed Trimmer
+Meth Cook
+Crack Cook
+Lean Brewer
+Pill Presser
+Gunrunner
+Arms Dealer
+VIN Swapper
+Getaway Driver
+Stickup Boy
+Cat Burglar
+Home Invader
+Carjacker
+Porch Pirate
+Boosted Car Broker
+Fence
+Card Skimmer
+ATM Jackpotter
+Check Washer
+Identity Thief
+SIM Swapper
+Crypto Drainer
+Scammer
+Money Launderer
+Front Owner
+Extortionist
+Numbers Runner
+Bookie
+Loan Shark
+Kneecap Breaker
+Body Disposer
+Swamp Dumper
+Hitman
+Sicario
+Drive-by Shooter
+Drive-by Driver
+Police Scanner Guy
+Bail Jumper
+Safe House Keeper
+Tunnel Digger
+Speedboat Captain
+Drone Smuggler
+Coyote
+Pimp
+Bottom Bitch
+Madam
+Escort Driver
+Drug Tester
+Bagger
+Brick Presser
+Snitch
+Rat
+CI
+Witness
+Marked Man
+Retired O.G.
+Old Head
+Young Buck
+Crash Dummy
+Drill Rapper
+Clout Chaser
+Prison Tattooist
+Shot Caller
+Pod Boss
+Yard General
+Pruno Brewer
+Shank Maker
+Parole Violator
+Vagos Enforcer
+Ballas OG
+Families Affiliate
+Lost MC Prospect
+Triad Accountant
+Aztecas Runner
+Marabunta Soldier
+Cartel Sicario
+Cartel Pilot
+Cartel Accountant
+Cartel Chemist
+Mafia Associate
+Mafia Soldier
+Mafia Made Man
+Mafia Caporegime
+Mafia Consigliere
+Mafia Hitman
+Mafia Collector
+
+[Nightlife & Entertainment]
+Strip Club DJ
+VIP Bouncer
+Bottle Service Host
+Promoter
+Headliner DJ
+Resident DJ
+Opening DJ
+Laptop DJ
+Hype Man
+Lighting Tech
+Laser Operator
+Sound Engineer
+Stagehand
+Pyro Tech
+Go-Go Dancer
+Pole Dancer
+Feature Dancer
+Exotic Dancer
+Stripper
+House Mom
+Strip Club Bartender
+Shooter Girl
+Cocktail Waitress
+Towel Boy
+VIP Bouncer
+Champagne Watcher
+Lap Dance Timer
+Peep Show Clerk
+Burlesque Dancer
+Drag Queen
+Drag King
+Elvis Impersonator
+Pitbull Lookalike
+Fire Breather
+Sword Swallower
+Contortionist
+Aerialist
+Stilt Walker
+Body Paint Model
+Dominatrix
+Bottle Girl
+Club Owner
+Club Manager
+VIP Host
+Barback
+Ice Runner
+Head Bartender
+Mixologist
+Flair Bartender
+Dive Bar Tender
+Karaoke DJ
+Cover Band Singer
+Open Mic Host
+Comedian
+Heckler
+Comedy Door Guy
+Ticket Taker
+Coat Check Girl
+Bathroom Attendant
+Restroom Cleaner
+Front Door Guard
+ID Checker
+Velvet Rope Guy
+Club Valet
+Party Bus Host
+Limo Driver
+Street Taco Guy
+Water Hustler
+Glow Stick Seller
+Whippet Seller
+Single Cig Seller
+Club Photographer
+Paparazzi
+Celeb Handler
+Artist Liaison
+Green Room Guard
+Tour Manager
+Merch Seller
+Rave Organizer
+Speak-Easy Guard
+Trip Sitter
+Light Show Glover
+Mosh Pit Guard
+Groupie
+Club Rat
+Club Kid
+Wook
+Goth Regular
+Fetish Party Goer
+Leather Daddy
+Swinger Host
+Gloryhole Clerk
+Darkroom Attendant
+Bathhouse Clerk
+Adult Theater Usher
+Mud Wrestling Ref
+Foam Party Tech
+Casino Host
+Pit Boss
+Slot Attendant
+Blackjack Dealer
+Poker Dealer
+Craps Stickman
+Roulette Spinner
+Sportsbook Writer
+Casino Security
+Card Counter
+Showgirl
+Magician
+Hypnotist
+Fortune Teller
+Haunted House Actor
+Movie Usher
+Concession Clerk
+Ride Operator
+Mascot
+Arcade Clerk
+Bowling Clerk
+Pool Hall Rack Boy
+Paintball Ref
+Escape Room Host
+Festival Booker
+Record Producer
+TV Host
+News Anchor
+Ring Announcer
+Boxing Cutman
+Ring Girl
+
+[Fire & Medical]
+Paramedic
+ER Nurse
+Firefighter
+Ambulance Driver
+EMT
+Flight Paramedic
+SWAT Medic
+Wildland Fireman
+Fire Captain
+Fire Chief
+Fire Marshal
+Arson Investigator
+Trauma Surgeon
+ER Doctor
+Plastic Surgeon
+BBL Surgeon
+Anesthesiologist
+Dermatologist
+Urologist
+Proctologist
+Psychiatrist
+Psychologist
+Therapist
+Physical Therapist
+ICU Nurse
+OR Nurse
+Triage Nurse
+Travel Nurse
+School Nurse
+Prison Nurse
+Hospice Nurse
+CNA
+Orderly
+Hospital Porter
+Morgue Porter
+Phlebotomist
+Lab Tech
+Autopsy Tech
+X-Ray Tech
+MRI Tech
+Ultrasound Tech
+Dental Hygienist
+Dentist
+Pharmacist
+Pharmacy Tech
+Veterinarian
+Vet Tech
+Chiropractor
+Acupuncturist
+Massage Therapist
+Medical Scribe
+Medical Biller
+Hospital Guard
+ER Bouncer
+Biohazard Cleaner
+Red Bag Collector
+Organ Courier
+SAR Tech
+Hazmat Tech
+Poison Control
+Hotline Volunteer
+Detox Nurse
+Rehab Tech
+Methadone Nurse
+Narcan Distributor
+Rave Medic
+Ringside Doctor
+Beach Medic
+Pill Mill Doctor
+Ketamine Doc
+IV Drip Nurse
+Botox Nurse
+Lip Filler Tech
+Med Spa Tech
+Laser Hair Tech
+Sperm Bank Tech
+Egg Donor Coord
+Mortician
+Funeral Director
+Embalmer
+Crematorium Tech
+Plasma Seller
+Black Market Doc
+Horse Tranq Dealer
+Ambulance Thief
+WebMD Expert
+Anti-Vax Mom
+Crystal Healer
+Faith Healer
+Snake Oil Seller
+Chakra Aligner
+Reiki Master
+Colonic Tech
+Enema Tech
+Urine Test Watcher
+Hearse Driver
+Gravedigger
+Bedpan Emptier
+Diaper Changer
+Padded Room Guard
+Haldol Injector
+Xanax Prescriber
+STI Clinic Nurse
+
+[Service & Workers]
+Hotel Bellhop
+Valet Attendant
+Delivery Courier
+Janitor
+Front Desk Clerk
+Night Auditor
+Hotel Concierge
+Housekeeper
+Laundry Worker
+Dry Cleaner
+Tailor
+Shoe Shiner
+Doorman
+Baggage Handler
+Ramp Agent
+Cabin Cleaner
+Lavatory Dumper
+Gate Agent
+Customer Service
+Call Center Rep
+Tech Support
+Telemarketer
+Collections Caller
+Data Entry Clerk
+Mailroom Clerk
+Package Handler
+Warehouse Picker
+Forklift Driver
+Stock Boy
+Grocery Cashier
+Grocery Bagger
+Cart Pusher
+Deli Clerk
+Bakery Clerk
+Meat Cutter
+Fishmonger
+Florist
+Hardware Clerk
+Pet Store Clerk
+Dog Washer
+Pooper Scooper
+Kennel Cleaner
+Farm Hand
+Slaughterhouse
+Fast Food Cashier
+Drive-Thru Worker
+Fry Cook
+Burger Flipper
+Sandwich Artist
+Pizza Maker
+Pizza Delivery
+Taco Assembler
+Ice Cream Scooper
+Barista
+Food Truck Cook
+Hot Dog Vendor
+Elote Cart Guy
+Tamale Lady
+Diner Waitress
+Waffle House Cook
+Busboy
+Dishwasher
+Grease Trap Guy
+Prep Cook
+Line Cook
+Catering Server
+Buffet Refiller
+Bartender
+Barback
+Liquor Store Clerk
+Smoke Shop Clerk
+Adult Store Clerk
+Arcade Clerk
+Bowling Clerk
+Theater Usher
+Restroom Cleaner
+Toilet Unclogger
+Floor Buffer
+Carpet Cleaner
+Window Washer
+Pressure Washer
+Garbage Collector
+Junk Hauler
+Mover
+Storage Manager
+Handyman
+Maintenance Man
+HVAC Tech
+Plumber
+Drain Snake Tech
+Port-a-Potty Guy
+Electrician
+Cable Guy
+Phone Repair Tech
+Vending Stocker
+ATM Loader
+Armored Car Guard
+Security Guard
+Mall Cop
+Parking Attendant
+Toll Collector
+Tow Truck Driver
+Repo Driver
+Car Wash Worker
+Auto Detailer
+Tire Changer
+Oil Change Tech
+Gas Station Clerk
+Slurpee Cleaner
+Pawn Shop Clerk
+Payday Loan Clerk
+Car Rental Agent
+Shuttle Driver
+Bus Driver
+Train Conductor
+Road Crew Flagger
+Asphalt Layer
+Concrete Finisher
+Drywaller
+Painter
+Tile Setter
+Roofer
+Carpenter
+Welder
+Machinist
+Factory Worker
+Scrap Collector
+Junkyard Clerk
+Auto Body Painter
+Tint Installer
+Diesel Mechanic
+Scooter Charger
+Pedicab Driver
+Taxi Driver
+Uber Driver
+DoorDasher
+Instacart Shopper
+TaskRabbit
+Dog Walker
+Day Laborer
+Sign Spinner
+Lawn Care Guy
+Tree Trimmer
+Pest Control
+Pool Cleaner
+TV Mounter
+IKEA Assembler
+Biohazard Cleaner
+Hoarder Cleaner
+Retail Worker
+Fitting Room Clerk
+Loss Prevention
+Mystery Shopper
+Store Greeter
+Sample Lady
+Trade Show Worker
+Rest Stop Cleaner
+Truck Stop Janitor
+Thrift Sorter
+Car Crusher
+Truck Loader

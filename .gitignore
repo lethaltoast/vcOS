@@ -1,0 +1,6 @@
+# Target artifacts & build caches
+vcos-overlay/target/
+*.pdb
+*.lib
+*.exp
+*.zip

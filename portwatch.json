@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "lethaltoast.vcos",
+  "name": "vcOS",
+  "version": "1.0.0",
+  "author": "lethaltoast",
+  "description": "Watch Dogs Profiler & Hacking OS for GTA VI 1.0.2.1 (VISE v0.9.5) with frame-gen-safe external overlay, live ped profiles, covert hacks, RC vehicle driving, and ATM jackpots.",
+  "game": "gtavi",
+  "gameVersion": "1.0.2.1",
+  "category": "Gameplay & UI",
+  "repository": "https://github.com/lethaltoast/vcOS",
+  "releaseAsset": "vcOS-v1.0.0.zip",
+  "installTarget": "vodka-mods",
+  "files": [
+    "install-vcos.ps1",
+    "uninstall-vcos.ps1",
+    "payload/plugins/vcos-overlay.asi",
+    "payload/scripts/vcos.luau",
+    "payload/scripts/vcos_data/",
+    "payload/scripts/vcos_sfx/",
+    "branding/vcos_icon_v2.jpg",
+    "branding/vcos_vertical.jpg",
+    "branding/vcos_wordmark.jpg",
+    "portwatch.json",
+    "README.md"
+  ],
+  "dependencies": [
+    {
+      "id": "vise",
+      "name": "VISE (VI Script Engine)",
+      "required": true,
+      "notes": "Requires VISE v0.9.5+ for Luau native execution and ABI 1.3 event bus."
+    }
+  ],
+  "postInstall": {
+    "installerScript": "install-vcos.ps1",
+    "description": "Installs vcos.luau, vcos-overlay.asi, profile data lists, and SFX into your Vodka release directory."
+  }
+}
