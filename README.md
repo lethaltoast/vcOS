@@ -1,55 +1,62 @@
 <p align="center">
-  <img src="branding/vcos_wordmark.jpg" alt="vcOS Wordmark" width="460" />
+  <img src="branding/vcos_vertical.jpg" alt="vcOS Logo" width="320" />
 </p>
 
-<h3 align="center">Watch Dogs Profiler &amp; Hacking OS for GTA VI (Vodka / VISE v0.9.5+)</h3>
+# vcOS - Watch Dogs Ped &amp; Vehicle Hacking for GTA VI
 
-<p align="center">
-  <img src="branding/vcos_icon_v2.jpg" alt="vcOS Icon" width="96" />
-</p>
+Inspired by the iconic phone hacking and citizen profiling systems of the **Watch Dogs** games, **vcOS** turns **GTA VI**'s native **WAiNK** mode into a live street-level profiler and hacking toolkit.
 
-**vcOS v1.0.0** brings a Watch Dogs-style Profiler &amp; Hacking OS directly into **GTA VI (1.0.2.1)**'s native **WAiNK** scanner mode — built with a **frame-generation-safe external Win32 overlay** (`vcos-overlay.asi`) so **DLSS-G / XeSS-FG / Streamline** stay 100% enabled with zero DX12 swapchain hooks.
+Hold **DPAD Up** to bring up your scanner and every nearby pedestrian and vehicle lights up with Watch Dogs-style diamonds, animated signal lines, live profile cards, and instant one-button hacks — all paired with custom sound effects and clean in-world UI.
 
 ---
 
 ## Showcase
 
-| Live NPC Profiler Card | Pedestrian Profiles |
+### Live Pedestrian Profiler
+
+Scan any nearby NPC on the streets of Leonida to uncover their generated name, occupation, age, emotion icon, and an outrageous recent update.
+
+| Briella Pineiro | Emersyn Seward |
 | :---: | :---: |
 | ![Briella Pineiro Profiler](docs/media/ped-profile-briella.jpg) | ![Emersyn Seward Profiler](docs/media/ped-profile-emersyn.jpg) |
+
+| Rhiannon Moyer | Bianca Zarate |
+| :---: | :---: |
 | ![Rhiannon Moyer Profiler](docs/media/ped-profile-rhiannon.jpg) | ![Bianca Zarate Profiler](docs/media/ped-profile-bianca.jpg) |
 
-### Vehicle Link &amp; Live Hacks
+### Hacking in Action
 
-| Compact Vehicle Link Card | Remote Control Driving |
+| Skim Cash &amp; Crypto Drain | Panic / Flee |
 | :---: | :---: |
-| ![Vehicle Link](docs/media/vehicle-link.jpg) | ![RC Drive](docs/media/demo-rc-drive.jpg) |
+| ![Skim Cash / Crypto Drain](docs/media/skim-money.gif) | ![Panic / Flee](docs/media/panic-flee.gif) |
 
-| Force-Eject All | Random Spin Out |
+| Remote Control Driving | Force-Eject All |
 | :---: | :---: |
-| ![Eject All](docs/media/demo-eject-all.jpg) | ![Spin Out](docs/media/demo-spin-out.jpg) |
+| ![RC Drive](docs/media/vehicle-remote.gif) | ![Eject All](docs/media/vehicle-eject.gif) |
 
-| Panic / Flee | Shock Phone |
+| Random Spin Out | Compact Vehicle Link Card |
 | :---: | :---: |
-| ![Panic / Flee](docs/media/demo-panic-flee.jpg) | ![Shock Phone](docs/media/demo-shock-phone.jpg) |
+| ![Spin Out](docs/media/vehicle-spin-out.gif) | ![Vehicle Link](docs/media/vehicle-link.jpg) |
 
 ---
 
-## Features
+## What It Can Do
 
-- **Native WAiNK Activation:** Hold **DPAD Up** (`0.35s`) to activate vcOS inside WAiNK scanner mode (`B` / `Backspace` or entering a vehicle exits cleanly). Automatically hides whenever paused, map/settings are open, minimized, or unfocused.
-- **Live NPC Profiler Cards:** Scans all nearby human NPCs (excluding animals and mannequins) with curated name/occupation/update lists, a crisp **4× supersampled emotion icon** inside the update row (`Bahnschrift` typography), and a textured Watch Dogs signal line with animated dropout holes.
-- **Pedestrian Hacks:**
-  - `A` / `Enter` — **Shock Phone:** 6s non-lethal knockout + shocked scream + smooth clamber-up recovery.
-  - `X` / `E` — **Skim Cash / Skim Crypto:** Instant wallet cash skim, or a `6s` proximity **Crypto Drain** (`$600–$2,499`) with a jittery `6.5m` Watch Dogs AOE perimeter ring.
-  - `Y` / `Q` — **Panic / Flee:** Triggers frightened scream and instant panic sprint away from nearby NPCs.
-- **Vehicle Link Hacks:**
-  - `A` / `Enter` — **RC Drive:** Full remote driving (`RT`/`W` gas, `LT`/`S` brake/reverse, `LX`/`A`/`D` steer) using native steering &amp; speed-coupled wheel physics. Top-center **Remote control active** banner with `[B] Disconnect` centered underneath (keeps WAiNK active!).
-  - `X` / `E` — **Eject All:** Opens all 4 doors, force-flings occupants clear of the vehicle, and ragdolls them.
-  - `Y` / `Q` — **Spin Out:** Random left/right acceleration into a handbrake drift fishtail.
-- **Custom SFX:** Watch Dogs-style audio cues on WAiNK open, target lock, Shock Phone, Panic/Flee, Eject, and Skim.
-- **Active-Only Mode Indicator:** Crisp 4× supersampled phone-hacker emblem on the right edge shown only while vcOS is active.
-- **Optional FruitBowl Integration:** Control scan filters (**All Targets**, **Peds Only**, **Vehicles Only**) and scan radius live via [FruitBowl v1.2.2+](https://github.com/lethaltoast/FruitBowl).
+### Pedestrian Profiling &amp; Hacks
+- **Randomised Citizen Profiles:** Pulls from thousands of first/last names, occupations, and outrageous/GTA-flavoured recent updates, complete with a crisp cartoon emotion icon inside the update bar.
+- **`A` / `Enter` — Shock Phone:** Triggers a 6-second non-lethal stun, shocked reaction/scream, and smooth clamber-up recovery.
+- **`X` / `E` — Skim Cash / Crypto Drain:** Instant wallet cash skim, or a 6-second proximity **Crypto Drain** (`$600–$2,499`) with a jittery Watch Dogs AOE perimeter ring around the target.
+- **`Y` / `Q` — Panic / Flee:** Sends the targeted ped into an instant screaming sprint away from nearby NPCs.
+
+### Vehicle Link &amp; Hacks
+- **`A` / `Enter` — RC Drive:** Remotely drive targeted vehicles (`RT`/`W` gas, `LT`/`S` brake/reverse, `LX`/`A`/`D` steer) with realistic wheel steering and speed-coupled handling while a compact **Remote control active** banner sits cleanly at the top center. Press `B` to disconnect while staying in WAiNK mode.
+- **`X` / `E` — Eject All:** Pops all 4 doors open, force-flings occupants clear of the vehicle, and ragdolls them.
+- **`Y` / `Q` — Spin Out:** Launches the vehicle into a randomized left or right acceleration and handbrake drift fishtail.
+
+### Polish &amp; Quality of Life
+- **Seamless WAiNK Integration:** Only activates inside WAiNK mode (`DPAD Up` hold) and hides automatically when you pause, open the map/settings, minimize, or alt-tab.
+- **Custom SFX:** Watch Dogs-style audio cues for scanner open, target lock, shock, panic/flee, eject, and cash skim.
+- **Optional FruitBowl Integration:** Adjust target filters (**All Targets**, **Peds Only**, **Vehicles Only**) and scan radius live from [FruitBowl v1.2.2+](https://github.com/lethaltoast/FruitBowl).
 
 ---
 
@@ -67,13 +74,7 @@
 .\install-vcos.ps1
 ```
 
-The installer checks for **VISE v0.9.5+**, preserves all existing VISE files, places runtime hooks (`vcos-overlay.asi`, `vcos.luau`) where VISE expects them, and keeps `data\` and `sfx\` cleanly inside `mods\vcOS\`.
-
-To uninstall cleanly:
-
-```powershell
-.\uninstall-vcos.ps1
-```
+The installer checks for **VISE v0.9.5+**, preserves existing VISE files, and keeps all data and SFX neatly organized inside `mods\vcOS\`. Run `.\uninstall-vcos.ps1` anytime to remove it cleanly.
 
 ## Controls
 
