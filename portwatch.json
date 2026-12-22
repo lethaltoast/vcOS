@@ -4,7 +4,7 @@
   "name": "vcOS",
   "version": "1.0.0",
   "author": "lethaltoast",
-  "description": "Watch Dogs Profiler & Hacking OS for GTA VI 1.0.2.1 (VISE v0.9.5) with frame-gen-safe external overlay, live ped profiles, covert hacks, RC vehicle driving, and ATM jackpots.",
+  "description": "Watch Dogs Profiler & Hacking OS for GTA VI 1.0.2.1 (VISE v0.9.5+) with frame-gen-safe external overlay, live ped profiles, covert hacks, RC vehicle driving, and vehicle spin-out/eject.",
   "game": "gtavi",
   "gameVersion": "1.0.2.1",
   "category": "Gameplay & UI",

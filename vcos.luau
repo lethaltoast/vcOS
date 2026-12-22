@@ -33,8 +33,8 @@ local CFG = {
     skim_cap = 250,      -- $100 / $250 / $500
     hack_peds = true,
     hack_veh = true,
-    hack_atm = true,
-    scan_filter = 0, -- 0 = All, 1 = Peds Only, 2 = Vehicles Only, 3 = Machines Only
+    hack_atm = false,
+    scan_filter = 0, -- 0 = All, 1 = Peds Only, 2 = Vehicles Only
     scan_radius = 14.0,
 }
 
@@ -416,12 +416,10 @@ local function sync_config_from_storage()
         CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = true, false, false
     elseif CFG.scan_filter == 2 then
         CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = false, true, false
-    elseif CFG.scan_filter == 3 then
-        CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = false, false, true
     else
         CFG.hack_peds = get_num("vcos_hack_peds", 1) ~= 0
         CFG.hack_veh = get_num("vcos_hack_veh", 1) ~= 0
-        CFG.hack_atm = get_num("vcos_hack_atm", 1) ~= 0
+        CFG.hack_atm = false
     end
     local r = get_num("vcos_scan_radius", 14)
     CFG.scan_radius = if r >= 6 and r <= 30 then r else 14.0
