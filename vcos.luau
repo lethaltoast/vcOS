@@ -95,6 +95,8 @@ local STATE = {
     was_active = false,
     manual_override = false,
     waink_latched = false,
+    waink_hook_active = false,
+    saw_phone_active_in_waink = false,
     dpad_hold = 0.0,
     dpad_triggered = false,
     hack_menu_open = false,
@@ -1771,24 +1773,45 @@ vise.on_tick(function(dt: number)
 
     if pad_is_down("DPAD_UP") then
         STATE.dpad_hold += step
-        -- Require 0.80s hold so opening the normal phone with DPAD_UP never falsely triggers vcOS
-        if STATE.dpad_hold >= 0.80 and not STATE.dpad_triggered then
+        -- Match GTA VI's native WAiNK hold duration (~0.35s) so vcOS activates right with WAiNK
+        if STATE.dpad_hold >= 0.35 and not STATE.dpad_triggered then
             STATE.dpad_triggered = true
             STATE.waink_latched = true
+            STATE.saw_phone_active_in_waink = false
             toast("vcOS WAiNK: ONLINE")
         end
     else
+        -- Short tap (< 0.30s) opens/toggles the normal phone, NEVER WAiNK -> ensure vcOS is OFF
+        if STATE.dpad_hold > 0.01 and STATE.dpad_hold < 0.30 and not STATE.dpad_triggered then
+            STATE.waink_latched = false
+            STATE.waink_hook_active = false
+        end
         STATE.dpad_hold = 0.0
         STATE.dpad_triggered = false
     end
 
-    local st_probe = is_waink_state(me)
+    -- Poll native phone state for diagnostics & auto-close (do NOT use st == 9 as a trigger,
+    -- because GTA VI briefly hits st == 9 when pulling out the normal phone!)
+    local _ = is_waink_state(me)
 
-    if STATE.waink_latched then
+    if STATE.waink_latched or STATE.waink_hook_active then
+        if STATE.last_phone_active then
+            STATE.saw_phone_active_in_waink = true
+        elseif STATE.saw_phone_active_in_waink and STATE.rc_veh == "" then
+            -- Phone was put away (sprint, combat, B, cutscene, etc.) -> close vcOS immediately
+            STATE.waink_latched = false
+            STATE.waink_hook_active = false
+            STATE.saw_phone_active_in_waink = false
+            STATE.hack_menu_open = false
+            log("waink_latch: cleared (phone stowed)")
+        end
+
         if STATE.b_consumed_rc then
             STATE.b_consumed_rc = false
         elseif STATE.rc_veh == "" and (pad_just_pressed("B") or key_just_pressed("BACKSPACE")) then
             STATE.waink_latched = false
+            STATE.waink_hook_active = false
+            STATE.saw_phone_active_in_waink = false
             STATE.hack_menu_open = false
             toast("vcOS WAiNK: OFF")
         elseif has_native("PED::IS_PED_IN_ANY_VEHICLE") then
@@ -1796,6 +1819,8 @@ vise.on_tick(function(dt: number)
             note_native_err("PED::IS_PED_IN_ANY_VEHICLE", okv, in_v)
             if okv and in_v == true then
                 STATE.waink_latched = false
+                STATE.waink_hook_active = false
+                STATE.saw_phone_active_in_waink = false
                 STATE.hack_menu_open = false
                 STATE.rc_veh = ""
                 log("waink_latch: cleared (entered vehicle)")
@@ -1803,15 +1828,15 @@ vise.on_tick(function(dt: number)
         end
     end
 
-    STATE.active = STATE.manual_override or STATE.waink_latched or st_probe
+    STATE.active = STATE.manual_override or STATE.waink_latched or STATE.waink_hook_active
     if STATE.active ~= STATE.was_active then
         if STATE.active then
             play_sfx("waink_open.mp3")
         end
         log(string.format(
-            "active: %s (man=%s latch=%s probe=%s)",
+            "active: %s (man=%s latch=%s hook=%s)",
             tostring(STATE.active), tostring(STATE.manual_override),
-            tostring(STATE.waink_latched), tostring(st_probe)
+            tostring(STATE.waink_latched), tostring(STATE.waink_hook_active)
         ))
     end
 
@@ -1991,6 +2016,21 @@ vise.ui.on_hud(function()
     vise.ui.draw_rect(cx, cy + card_h - 22, card_w, 22, 0.04, 0.11, 0.22, 0.95, 0.0)
     vise.ui.draw_text(cx + 12, cy + card_h - 18, t.prompts, 1.00, 1.00, 1.00, 1.0)
 end)
+
+if type(vise.events) == "table" and type(vise.events.on) == "function" then
+    pcall(vise.events.on, "vcos:waink", function(payload: any)
+        local s = tostring(payload or "")
+        if string.find(s, "1", 1, true) ~= nil then
+            STATE.waink_hook_active = true
+            STATE.saw_phone_active_in_waink = false
+        else
+            STATE.waink_hook_active = false
+            STATE.waink_latched = false
+            STATE.saw_phone_active_in_waink = false
+            STATE.hack_menu_open = false
+        end
+    end)
+end
 
 sync_config_from_storage()
 log("v4.1 loaded (GET_PED_NEARBY_PEDS, GET_PED_NEARBY_VEHICLES, 64-bit ATM/mannequin hashes, multi-peer HUD)")
