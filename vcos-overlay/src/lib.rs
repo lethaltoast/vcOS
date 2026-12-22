@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    Arc, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, Ellipse, FillRect, GdiFlush, LineTo, MoveToEx,
-    RoundRect, SelectObject, SetBkMode, SetTextColor,
+    SelectObject, SetBkMode, SetTextColor,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
     DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
     DT_VCENTER, DT_WORDBREAK, FONT_QUALITY, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HGDIOBJ,
@@ -681,110 +681,390 @@ unsafe fn fix_alpha_nonzero_rect(
     }
 }
 
-/// Draws 1 of 5 bold-outlined stylized cartoon emotion icons (Happy, Sad, Angry, Sleepy, Scared)
-/// with NO horns and a completely transparent background.
-unsafe fn draw_emotion_icon(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    x: i32,
-    y: i32,
-    size: i32,
-    seed: u64,
-) {
-    let variant = (seed % 5) as u8;
-    // Win32 COLORREF is 0x00BBGGRR
-    let face_col: u32 = match variant {
-        0 => 0x006CE0FF, // Happy: warm sunny yellow RGB(255, 224, 108)
-        1 => 0x00F0B88C, // Sad: soft periwinkle blue RGB(140, 184, 240)
-        2 => 0x005C5CF0, // Angry: bold coral crimson RGB(240, 92, 92)
-        3 => 0x00E8A0DC, // Sleepy: pastel lavender RGB(220, 160, 232)
-        _ => 0x00C4E898, // Scared: pale mint teal RGB(152, 232, 196)
-    };
-    let ink: u32 = 0x00141414;
-    let cx = x + size / 2;
-    let cy = y + size / 2;
-    let r = (size / 2) - 4;
+#[derive(Clone, Copy, Default)]
+struct RgbaPremul {
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+}
 
-    // Rounded cartoon head with thick 3px dark outline (no horns, transparent outside)
-    let br_face = CreateSolidBrush(COLORREF(face_col));
-    let pen_out = CreatePen(PS_SOLID, 3, COLORREF(ink));
-    let old_b = SelectObject(hdc, HGDIOBJ(br_face.0));
-    let old_p = SelectObject(hdc, HGDIOBJ(pen_out.0));
-    let _ = Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
-    SelectObject(hdc, old_b);
-    SelectObject(hdc, old_p);
-    let _ = DeleteObject(HGDIOBJ(br_face.0));
-    let _ = DeleteObject(HGDIOBJ(pen_out.0));
-
-    let br_ink = CreateSolidBrush(COLORREF(ink));
-    let br_white = CreateSolidBrush(COLORREF(0x00FAFAFA));
-    let pen_feat = CreatePen(PS_SOLID, 2, COLORREF(ink));
-    let old_b2 = SelectObject(hdc, HGDIOBJ(br_ink.0));
-    let old_p2 = SelectObject(hdc, HGDIOBJ(pen_feat.0));
-
-    let eye_y = cy - 4;
-    let eye_dx = 9;
-    match variant {
-        0 => {
-            // HAPPY: bright round eyes + cheerful wide smile
-            let _ = Ellipse(hdc, cx - eye_dx - 3, eye_y - 3, cx - eye_dx + 3, eye_y + 3);
-            let _ = Ellipse(hdc, cx + eye_dx - 3, eye_y - 3, cx + eye_dx + 3, eye_y + 3);
-            let _ = Arc(hdc, cx - 10, cy - 2, cx + 10, cy + 13, cx - 10, cy + 5, cx + 10, cy + 5);
-        }
-        1 => {
-            // SAD: angled worried brows + eyes + cyan teardrop + frown
-            let _ = MoveToEx(hdc, cx - eye_dx - 5, eye_y - 5, None);
-            let _ = LineTo(hdc, cx - eye_dx + 4, eye_y - 8);
-            let _ = MoveToEx(hdc, cx + eye_dx + 5, eye_y - 5, None);
-            let _ = LineTo(hdc, cx + eye_dx - 4, eye_y - 8);
-            let _ = Ellipse(hdc, cx - eye_dx - 3, eye_y - 2, cx - eye_dx + 3, eye_y + 4);
-            let _ = Ellipse(hdc, cx + eye_dx - 3, eye_y - 2, cx + eye_dx + 3, eye_y + 4);
-            // Tiny teardrop under right eye
-            let br_tear = CreateSolidBrush(COLORREF(0x00FFEA70));
-            SelectObject(hdc, HGDIOBJ(br_tear.0));
-            let _ = Ellipse(hdc, cx + eye_dx + 3, eye_y + 4, cx + eye_dx + 8, eye_y + 10);
-            SelectObject(hdc, HGDIOBJ(br_ink.0));
-            let _ = DeleteObject(HGDIOBJ(br_tear.0));
-            // Frown arc
-            let _ = Arc(hdc, cx - 9, cy + 7, cx + 9, cy + 18, cx + 9, cy + 12, cx - 9, cy + 12);
-        }
-        2 => {
-            // ANGRY: sharp V-brows + fierce eyes + gritted white teeth bar
-            let _ = MoveToEx(hdc, cx - eye_dx - 5, eye_y - 8, None);
-            let _ = LineTo(hdc, cx - eye_dx + 5, eye_y - 3);
-            let _ = MoveToEx(hdc, cx + eye_dx + 5, eye_y - 8, None);
-            let _ = LineTo(hdc, cx + eye_dx - 5, eye_y - 3);
-            let _ = Ellipse(hdc, cx - eye_dx - 3, eye_y - 1, cx - eye_dx + 3, eye_y + 4);
-            let _ = Ellipse(hdc, cx + eye_dx - 3, eye_y - 1, cx + eye_dx + 3, eye_y + 4);
-            SelectObject(hdc, HGDIOBJ(br_white.0));
-            let _ = RoundRect(hdc, cx - 10, cy + 6, cx + 10, cy + 14, 4, 4);
-            let _ = MoveToEx(hdc, cx - 9, cy + 10, None);
-            let _ = LineTo(hdc, cx + 9, cy + 10);
-        }
-        3 => {
-            // SLEEPY: heavy flat closed eyelids + small yawn O mouth
-            let _ = MoveToEx(hdc, cx - eye_dx - 5, eye_y, None);
-            let _ = LineTo(hdc, cx - eye_dx + 4, eye_y + 1);
-            let _ = MoveToEx(hdc, cx + eye_dx - 4, eye_y + 1, None);
-            let _ = LineTo(hdc, cx + eye_dx + 5, eye_y);
-            let _ = Ellipse(hdc, cx - 4, cy + 6, cx + 4, cy + 13);
-        }
-        _ => {
-            // SCARED: wide white eyes with pinpoint pupils + open gasping mouth
-            SelectObject(hdc, HGDIOBJ(br_white.0));
-            let _ = Ellipse(hdc, cx - eye_dx - 5, eye_y - 5, cx - eye_dx + 5, eye_y + 5);
-            let _ = Ellipse(hdc, cx + eye_dx - 5, eye_y - 5, cx + eye_dx + 5, eye_y + 5);
-            SelectObject(hdc, HGDIOBJ(br_ink.0));
-            let _ = Ellipse(hdc, cx - eye_dx - 2, eye_y - 2, cx - eye_dx + 2, eye_y + 2);
-            let _ = Ellipse(hdc, cx + eye_dx - 2, eye_y - 2, cx + eye_dx + 2, eye_y + 2);
-            let _ = Ellipse(hdc, cx - 5, cy + 6, cx + 5, cy + 15);
+impl RgbaPremul {
+    #[inline]
+    fn from_rgb_u8(r: u8, g: u8, b: u8, a: f32) -> Self {
+        let alpha = a.clamp(0.0, 1.0);
+        Self {
+            r: (r as f32 / 255.0) * alpha,
+            g: (g as f32 / 255.0) * alpha,
+            b: (b as f32 / 255.0) * alpha,
+            a: alpha,
         }
     }
 
-    SelectObject(hdc, old_b2);
-    SelectObject(hdc, old_p2);
-    let _ = DeleteObject(HGDIOBJ(br_ink.0));
-    let _ = DeleteObject(HGDIOBJ(br_white.0));
-    let _ = DeleteObject(HGDIOBJ(pen_feat.0));
+    #[inline]
+    fn over(self, dst: Self) -> Self {
+        let inv = 1.0 - self.a;
+        Self {
+            r: self.r + dst.r * inv,
+            g: self.g + dst.g * inv,
+            b: self.b + dst.b * inv,
+            a: self.a + dst.a * inv,
+        }
+    }
+
+    #[inline]
+    fn add(self, other: Self) -> Self {
+        Self {
+            r: self.r + other.r,
+            g: self.g + other.g,
+            b: self.b + other.b,
+            a: self.a + other.a,
+        }
+    }
+
+    #[inline]
+    fn scale(self, s: f32) -> Self {
+        Self {
+            r: self.r * s,
+            g: self.g * s,
+            b: self.b * s,
+            a: self.a * s,
+        }
+    }
+}
+
+#[inline]
+fn sdf_coverage(dist: f32, aa_width: f32) -> f32 {
+    (0.5 - dist / aa_width).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn sdf_circle(px: f32, py: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    (px - cx).hypot(py - cy) - r
+}
+
+#[inline]
+fn sdf_rounded_box(px: f32, py: f32, cx: f32, cy: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (half_w - r);
+    let qy = (py - cy).abs() - (half_h - r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+#[inline]
+fn sdf_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let denom = bax * bax + bay * bay;
+    let h = if denom > 1e-8 {
+        ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (pax - bax * h).hypot(pay - bay * h)
+}
+
+#[inline]
+fn sdf_arc(px: f32, py: f32, cx: f32, cy: f32, r: f32, mid_ang: f32, half_ap: f32) -> f32 {
+    let dx = px - cx;
+    let dy = py - cy;
+    let ca = mid_ang.cos();
+    let sa = mid_ang.sin();
+    let lx = dx * ca + dy * sa;
+    let ly = (-dx * sa + dy * ca).abs();
+    let sc_x = half_ap.cos();
+    let sc_y = half_ap.sin();
+    if lx * sc_y > ly * sc_x {
+        (lx.hypot(ly) - r).abs()
+    } else {
+        (lx - r * sc_x).hypot(ly - r * sc_y)
+    }
+}
+
+#[inline]
+fn blend_premul_over_pixel(dst_px: u32, src: RgbaPremul) -> u32 {
+    if src.a <= 0.0 {
+        return dst_px;
+    }
+    let da = ((dst_px >> 24) & 0xFF) as f32 / 255.0;
+    let dr = ((dst_px >> 16) & 0xFF) as f32 / 255.0;
+    let dg = ((dst_px >> 8) & 0xFF) as f32 / 255.0;
+    let db = (dst_px & 0xFF) as f32 / 255.0;
+    let inv = 1.0 - src.a.clamp(0.0, 1.0);
+    let oa = (src.a + da * inv).clamp(0.0, 1.0);
+    let or = (src.r + dr * inv).clamp(0.0, oa);
+    let og = (src.g + dg * inv).clamp(0.0, oa);
+    let ob = (src.b + db * inv).clamp(0.0, oa);
+    let a_u8 = (oa * 255.0 + 0.5).clamp(0.0, 255.0) as u32;
+    let r_u8 = (or * 255.0 + 0.5).clamp(0.0, a_u8 as f32) as u32;
+    let g_u8 = (og * 255.0 + 0.5).clamp(0.0, a_u8 as f32) as u32;
+    let b_u8 = (ob * 255.0 + 0.5).clamp(0.0, a_u8 as f32) as u32;
+    (a_u8 << 24) | (r_u8 << 16) | (g_u8 << 8) | b_u8
+}
+
+#[inline]
+fn paint_layer(cur: RgbaPremul, dist: f32, r: u8, g: u8, b: u8, max_alpha: f32, aa_w: f32) -> RgbaPremul {
+    let cov = sdf_coverage(dist, aa_w) * max_alpha;
+    if cov <= 0.0 {
+        cur
+    } else {
+        RgbaPremul::from_rgb_u8(r, g, b, cov).over(cur)
+    }
+}
+
+fn sample_emotion_subpixel(fx: f32, fy: f32, size: f32, variant: u8) -> RgbaPremul {
+    // Normalize coordinates onto a 30x30 design grid so any size scales cleanly
+    let s = size / 30.0;
+    let x = fx / s;
+    let y = fy / s;
+    let aa_w = 0.28;
+
+    let (fr, fg, fb) = match variant {
+        0 => (255, 224, 108), // Happy: warm sunny yellow
+        1 => (140, 184, 240), // Sad: soft periwinkle blue
+        2 => (240, 92, 92),   // Angry: bold coral crimson
+        3 => (220, 160, 232), // Sleepy: pastel lavender
+        _ => (152, 232, 196), // Scared: pale mint teal
+    };
+    let (ir, ig, ib) = (20u8, 20u8, 20u8);
+    let (wr, wg, wb) = (250u8, 250u8, 250u8);
+
+    let cx = 15.0;
+    let cy = 15.0;
+    let face_d = sdf_circle(x, y, cx, cy, 12.0);
+    let mut col = RgbaPremul::default();
+    col = paint_layer(col, face_d, fr, fg, fb, 1.0, aa_w);
+    col = paint_layer(col, face_d.abs() - 0.95, ir, ig, ib, 1.0, aa_w);
+
+    match variant {
+        0 => {
+            // HAPPY: bright round eyes + cheerful wide smile
+            let e_l = sdf_circle(x, y, 10.5, 12.5, 1.6);
+            let e_r = sdf_circle(x, y, 19.5, 12.5, 1.6);
+            let smile = sdf_arc(x, y, 15.0, 14.5, 6.2, std::f32::consts::FRAC_PI_2, 1.02) - 0.95;
+            col = paint_layer(col, e_l.min(e_r).min(smile), ir, ig, ib, 1.0, aa_w);
+        }
+        1 => {
+            // SAD: angled worried brows + eyes + sky-cyan teardrop + frown
+            let b_l = sdf_segment(x, y, 8.5, 10.2, 12.2, 8.6) - 0.72;
+            let b_r = sdf_segment(x, y, 21.5, 10.2, 17.8, 8.6) - 0.72;
+            let e_l = sdf_circle(x, y, 10.5, 13.0, 1.55);
+            let e_r = sdf_circle(x, y, 19.5, 13.0, 1.55);
+            let frown = sdf_arc(x, y, 15.0, 22.8, 5.2, -std::f32::consts::FRAC_PI_2, 0.92) - 0.85;
+            col = paint_layer(col, b_l.min(b_r).min(e_l).min(e_r).min(frown), ir, ig, ib, 1.0, aa_w);
+            let tear = sdf_circle(x, y, 21.3, 16.7, 1.45);
+            col = paint_layer(col, tear, 112, 234, 255, 1.0, aa_w);
+        }
+        2 => {
+            // ANGRY: sharp V-brows + fierce eyes + gritted white teeth bar
+            let b_l = sdf_segment(x, y, 8.2, 8.5, 12.8, 10.8) - 0.82;
+            let b_r = sdf_segment(x, y, 21.8, 8.5, 17.2, 10.8) - 0.82;
+            let e_l = sdf_circle(x, y, 10.5, 13.2, 1.55);
+            let e_r = sdf_circle(x, y, 19.5, 13.2, 1.55);
+            col = paint_layer(col, b_l.min(b_r).min(e_l).min(e_r), ir, ig, ib, 1.0, aa_w);
+            let teeth = sdf_rounded_box(x, y, 15.0, 19.6, 5.2, 2.2, 1.0);
+            col = paint_layer(col, teeth, wr, wg, wb, 1.0, aa_w);
+            let teeth_out = (teeth.abs() - 0.62).min(sdf_segment(x, y, 10.2, 19.6, 19.8, 19.6) - 0.52);
+            col = paint_layer(col, teeth_out, ir, ig, ib, 1.0, aa_w);
+        }
+        3 => {
+            // SLEEPY: heavy flat closed eyelids + small yawn O mouth
+            let l_l = sdf_segment(x, y, 8.3, 12.6, 12.5, 13.2) - 0.82;
+            let l_r = sdf_segment(x, y, 17.5, 13.2, 21.7, 12.6) - 0.82;
+            let yawn = sdf_circle(x, y, 15.0, 19.5, 2.15);
+            col = paint_layer(col, l_l.min(l_r).min(yawn), ir, ig, ib, 1.0, aa_w);
+        }
+        _ => {
+            // SCARED: wide white eyes with pinpoint pupils + open gasping mouth
+            let w_l = sdf_circle(x, y, 10.5, 12.5, 2.55);
+            let w_r = sdf_circle(x, y, 19.5, 12.5, 2.55);
+            let eyes_w = w_l.min(w_r);
+            col = paint_layer(col, eyes_w, wr, wg, wb, 1.0, aa_w);
+            let eyes_out = eyes_w.abs() - 0.55;
+            let p_l = sdf_circle(x, y, 10.5, 12.5, 0.95);
+            let p_r = sdf_circle(x, y, 19.5, 12.5, 0.95);
+            let mouth = sdf_rounded_box(x, y, 15.0, 19.8, 2.35, 2.95, 2.15);
+            col = paint_layer(col, eyes_out.min(p_l).min(p_r).min(mouth), ir, ig, ib, 1.0, aa_w);
+        }
+    }
+    col
+}
+
+/// Draws 1 of 5 bold-outlined stylized cartoon emotion icons (Happy, Sad, Angry, Sleepy, Scared)
+/// using a 4x supersampled (120x120 -> 30x30) analytical SDF rasterizer and Porter-Duff premultiplied
+/// `over` compositing directly onto `dib_bits`.
+fn draw_emotion_icon_dib(
+    dib_bits: &mut [u32],
+    w: i32,
+    h: i32,
+    ix: i32,
+    iy: i32,
+    size: i32,
+    seed: u64,
+) {
+    if w <= 0 || h <= 0 || size <= 0 {
+        return;
+    }
+    let expected = (w as usize).saturating_mul(h as usize);
+    if dib_bits.len() < expected {
+        return;
+    }
+    let variant = (seed % 5) as u8;
+    const SS: i32 = 4;
+    let inv_samples = 1.0 / ((SS * SS) as f32);
+    let size_f = size as f32;
+
+    for py in 0..size {
+        let dy = iy + py;
+        if dy < 0 || dy >= h {
+            continue;
+        }
+        let row_off = (dy as usize) * (w as usize);
+        for px in 0..size {
+            let dx = ix + px;
+            if dx < 0 || dx >= w {
+                continue;
+            }
+            let mut acc = RgbaPremul::default();
+            for sy in 0..SS {
+                let fy = py as f32 + (sy as f32 + 0.5) / SS as f32;
+                for sx in 0..SS {
+                    let fx = px as f32 + (sx as f32 + 0.5) / SS as f32;
+                    acc = acc.add(sample_emotion_subpixel(fx, fy, size_f, variant));
+                }
+            }
+            let avg = acc.scale(inv_samples);
+            let idx = row_off + (dx as usize);
+            dib_bits[idx] = blend_premul_over_pixel(dib_bits[idx], avg);
+        }
+    }
+}
+
+fn sample_mode_indicator_subpixel(fx: f32, fy: f32, box_s: f32, enabled: bool) -> RgbaPremul {
+    let s = box_s / 32.0;
+    let x = fx / s;
+    let y = fy / s;
+    let aa_w = 0.28;
+
+    // 0x00E6A818 COLORREF -> RGB(24, 168, 230); 0x002678F5 COLORREF -> RGB(245, 120, 38)
+    let (br, bg, bb) = if enabled {
+        (24u8, 168u8, 230u8)
+    } else {
+        (245u8, 120u8, 38u8)
+    };
+    let (sr, sg, sb) = if enabled {
+        (14u8, 34u8, 56u8)
+    } else {
+        (48u8, 24u8, 14u8)
+    };
+
+    let mut col = RgbaPremul::default();
+    let box_d = sdf_rounded_box(x, y, 16.0, 16.0, 14.8, 14.8, 5.8);
+    col = paint_layer(col, box_d, br, bg, bb, 0.96, aa_w);
+    col = paint_layer(col, box_d.abs() - 0.52, 234, 234, 234, 0.92, aa_w);
+
+    // Crisp smartphone silhouette shifted slightly down-left to leave room for radiating hack waves
+    let phone_d = sdf_rounded_box(x, y, 13.8, 17.2, 6.0, 9.6, 2.0);
+    col = paint_layer(col, phone_d, 255, 255, 255, 1.0, aa_w);
+
+    // Dark screen inset
+    let screen_d = sdf_rounded_box(x, y, 13.8, 16.8, 4.4, 6.6, 0.8);
+    col = paint_layer(col, screen_d, sr, sg, sb, 0.96, aa_w);
+
+    // Top earpiece slot & bottom home pill cutouts on white phone bezel
+    let ear_d = sdf_segment(x, y, 12.4, 8.8, 15.2, 8.8) - 0.52;
+    let home_d = sdf_segment(x, y, 12.2, 24.9, 15.4, 24.9) - 0.52;
+    col = paint_layer(col, ear_d.min(home_d), sr, sg, sb, 0.92, aa_w);
+
+    // Terminal hacker prompt `>_` inside the phone screen + radiating RF hack signal arcs top-right
+    let chev_top = sdf_segment(x, y, 10.9, 14.0, 13.5, 16.2) - 0.72;
+    let chev_bot = sdf_segment(x, y, 13.5, 16.2, 10.9, 18.4) - 0.72;
+    let cursor = sdf_segment(x, y, 14.1, 18.8, 17.0, 18.8) - 0.72;
+    let wave1 = sdf_arc(x, y, 19.3, 10.7, 3.5, -std::f32::consts::FRAC_PI_4, 0.78) - 0.78;
+    let wave2 = sdf_arc(x, y, 19.3, 10.7, 6.3, -std::f32::consts::FRAC_PI_4, 0.78) - 0.78;
+    let glyph_d = chev_top.min(chev_bot).min(cursor).min(wave1).min(wave2);
+    col = paint_layer(col, glyph_d, 255, 255, 255, 1.0, aa_w);
+
+    col
+}
+
+const MODE_BOX_SIZE: i32 = 32;
+const MODE_BOX_RIGHT_MARGIN: i32 = 14;
+
+fn render_mode_indicator_slice(dib_bits: &mut [u32], w: i32, h: i32, st: &HudState) {
+    if !st.active || w <= 0 || h <= 0 {
+        return;
+    }
+    let expected = (w as usize).saturating_mul(h as usize);
+    if dib_bits.len() < expected {
+        return;
+    }
+    let box_s = MODE_BOX_SIZE;
+    let dot_x = w - box_s - MODE_BOX_RIGHT_MARGIN;
+    let dot_y = h / 2 - box_s / 2;
+    const SS: i32 = 4;
+    let inv_samples = 1.0 / ((SS * SS) as f32);
+    let box_sf = box_s as f32;
+
+    for py in 0..box_s {
+        let dy = dot_y + py;
+        if dy < 0 || dy >= h {
+            continue;
+        }
+        let row_off = (dy as usize) * (w as usize);
+        for px in 0..box_s {
+            let dx = dot_x + px;
+            if dx < 0 || dx >= w {
+                continue;
+            }
+            let mut acc = RgbaPremul::default();
+            for sy in 0..SS {
+                let fy = py as f32 + (sy as f32 + 0.5) / SS as f32;
+                for sx in 0..SS {
+                    let fx = px as f32 + (sx as f32 + 0.5) / SS as f32;
+                    acc = acc.add(sample_mode_indicator_subpixel(fx, fy, box_sf, st.enabled));
+                }
+            }
+            let avg = acc.scale(inv_samples);
+            let idx = row_off + (dx as usize);
+            dib_bits[idx] = blend_premul_over_pixel(dib_bits[idx], avg);
+        }
+    }
+}
+
+unsafe fn render_mode_indicator(dib_bits: *mut u32, w: i32, h: i32, st: &HudState) {
+    if !st.active || dib_bits.is_null() || w <= 0 || h <= 0 {
+        return;
+    }
+    let Some(len) = (w as usize).checked_mul(h as usize) else {
+        return;
+    };
+    let slice = std::slice::from_raw_parts_mut(dib_bits, len);
+    render_mode_indicator_slice(slice, w, h, st);
+}
+
+fn parse_prompt_rows(prompts: &str, crypto_pct: u8) -> Vec<(&'static str, &'static str)> {
+    let mut rows = Vec::new();
+    if prompts.contains("RC DRIVE") || prompts.contains("Disconnect") {
+        rows.push(("B", "Disconnect RC"));
+    } else if prompts.contains("Shock") {
+        rows.push(("A", "Shock Phone"));
+        let skim_lbl = if prompts.contains("Skim Crypto") {
+            if crypto_pct > 0 { "Draining Crypto" } else { "Skim Crypto" }
+        } else {
+            "Skim Cash"
+        };
+        rows.push(("X", skim_lbl));
+        rows.push(("Y", "Panic / Flee"));
+    } else if prompts.contains("RC Drive") {
+        rows.push(("A", "RC Drive"));
+        rows.push(("X", "Eject All"));
+        rows.push(("Y", "Spin Out"));
+    } else if prompts.contains("Jackpot") {
+        rows.push(("A", "Jackpot ATM"));
+    }
+    rows
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -809,9 +1089,11 @@ unsafe fn render_profile_card(
     let foot_h = card_h - hdr_h - fact_h;
     let is_ped = st.profile_category != "Vehicle" && st.profile_category != "ATM";
     let has_icon = is_ped && !st.target_id.is_empty();
-    let icon_sz = if has_icon { 54 } else { 0 };
-    let text_x = cx + 10 + if has_icon { icon_sz + 8 } else { 0 };
-    let text_w = card_w - 16 - if has_icon { icon_sz + 8 } else { 0 };
+    let icon_sz = if has_icon { 30 } else { 0 };
+    let fact_text_x = cx + if has_icon { 48 } else { 10 };
+    let fact_text_w = card_w - if has_icon { 56 } else { 16 };
+    let foot_text_x = cx + 10;
+    let foot_text_w = card_w - 16;
 
     fill_rect_rgb(mem_dc, cx, cy, 3, card_h, CARD_ACCENT_COLOR);
     fill_rect_rgb(mem_dc, cx + 3, cy, card_w - 3, hdr_h, CARD_HEADER_COLOR);
@@ -824,14 +1106,15 @@ unsafe fn render_profile_card(
     fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h, card_w - 3, fact_h, CARD_FACT_BG_ALPHA);
     fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h + fact_h, card_w - 3, foot_h, CARD_BODY_ALPHA);
 
-    // Stylized transparent-background emotion icon for peds ONLY (never vehicles/ATMs)
-    if has_icon {
-        let seed: u64 = st.target_id.parse().unwrap_or(1);
-        let ix = cx + 8;
-        let iy = cy + hdr_h + ((fact_h + foot_h - icon_sz) / 2);
-        draw_emotion_icon(mem_dc, ix, iy, icon_sz, seed);
-        let _ = GdiFlush();
-        fix_alpha_nonzero_rect(dib_bits, w, h, ix - 2, iy - 2, icon_sz + 4, icon_sz + 4);
+    // Stylized 4x supersampled SDF emotion icon inside the white update (`fact`) row ONLY
+    if has_icon && !dib_bits.is_null() && w > 0 && h > 0 {
+        if let Some(len) = (w as usize).checked_mul(h as usize) {
+            let seed: u64 = st.target_id.parse().unwrap_or(1);
+            let ix = cx + 10;
+            let iy = cy + hdr_h + (fact_h - icon_sz) / 2;
+            let slice = std::slice::from_raw_parts_mut(dib_bits, len);
+            draw_emotion_icon_dib(slice, w, h, ix, iy, icon_sz, seed);
+        }
     }
 
     // Thin Crypto Drain progress bar along bottom edge of header
@@ -848,12 +1131,12 @@ unsafe fn render_profile_card(
 
     // Line 2: Crisp dark bold Recent Update on WD1 white fact bar (2-line wrapped, vertically centered)
     SelectObject(mem_dc, HGDIOBJ(f_bold.0));
-    draw_wrapped_centered(mem_dc, text_x, cy + hdr_h + 2, text_w, fact_h - 4, &st.fact, CARD_FACT_TEXT_COLOR);
+    draw_wrapped_centered(mem_dc, fact_text_x, cy + hdr_h + 2, fact_text_w, fact_h - 4, &st.fact, CARD_FACT_TEXT_COLOR);
 
-    // Line 3 & 4: Occupation & Age/Income/Dist
+    // Line 3 & 4: Occupation & Age/Income/Dist (full card width)
     SelectObject(mem_dc, HGDIOBJ(f_norm.0));
-    draw_text_line(mem_dc, text_x, cy + hdr_h + fact_h + 5, text_w, 17, &st.job_line, 0x00EAEAEA);
-    draw_text_line(mem_dc, text_x, cy + hdr_h + fact_h + 22, text_w, 17, &st.age_line, 0x00D8C8B8);
+    draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 5, foot_text_w, 17, &st.job_line, 0x00EAEAEA);
+    draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 22, foot_text_w, 17, &st.age_line, 0x00D8C8B8);
 
     let _ = GdiFlush();
     fix_alpha_nonzero_rect(dib_bits, w, h, cx, cy, card_w, card_h);
@@ -862,25 +1145,7 @@ unsafe fn render_profile_card(
     SelectObject(mem_dc, HGDIOBJ(f_bold.0));
     let act_x = cx + 4;
     let mut act_y = cy + card_h + 6;
-    let mut rows: Vec<(&str, &str)> = Vec::new();
-    if st.prompts.contains("RC DRIVE") || st.prompts.contains("Disconnect") {
-        rows.push(("B", "Disconnect RC"));
-    } else if st.prompts.contains("Shock") {
-        rows.push(("A", "Shock Phone"));
-        let skim_lbl = if st.prompts.contains("Skim Crypto") {
-            if st.crypto_pct > 0 { "Draining Crypto" } else { "Skim Crypto" }
-        } else {
-            "Skim Cash"
-        };
-        rows.push(("X", skim_lbl));
-        rows.push(("Y", "Enrage"));
-    } else if st.prompts.contains("RC Drive") {
-        rows.push(("A", "RC Drive"));
-        rows.push(("X", "Eject All"));
-        rows.push(("Y", "Spin Out"));
-    } else if st.prompts.contains("Jackpot") {
-        rows.push(("A", "Jackpot ATM"));
-    }
+    let rows = parse_prompt_rows(&st.prompts, st.crypto_pct);
     for (btn, lbl) in &rows {
         if act_y + 22 < h - 8 {
             let _ = draw_gamepad_badge(mem_dc, act_x, act_y, btn, 0, lbl);
@@ -1045,54 +1310,8 @@ fn overlay_thread() {
                 }
             }
 
-            // Right-edge vertically centered rounded square with Watch Dogs fox emblem
-            let box_s = 32;
-            let dot_x = w - box_s - 14;
-            let dot_y = h / 2 - box_s / 2;
-            let dot_col = if !st.active {
-                0x001E1E1E // sleek dark charcoal idle
-            } else if st.enabled {
-                0x00E6A818 // cyan/blue BGR active
-            } else {
-                0x002678F5 // orange standby
-            };
-            {
-                let br = CreateSolidBrush(COLORREF(dot_col));
-                let pen = CreatePen(PS_SOLID, 1, COLORREF(0x00EAEAEA));
-                let old_b = SelectObject(mem_dc, HGDIOBJ(br.0));
-                let old_p = SelectObject(mem_dc, HGDIOBJ(pen.0));
-                let _ = RoundRect(mem_dc, dot_x, dot_y, dot_x + box_s, dot_y + box_s, 8, 8);
-                SelectObject(mem_dc, old_b);
-                SelectObject(mem_dc, old_p);
-                let _ = DeleteObject(HGDIOBJ(br.0));
-                let _ = DeleteObject(HGDIOBJ(pen.0));
-
-                // Crisp vector Watch Dogs fox/crown emblem centered inside the rounded square
-                let cx_e = dot_x + box_s / 2;
-                let cy_e = dot_y + box_s / 2;
-                let epen = CreatePen(PS_SOLID, 2, COLORREF(0x00FFFFFF));
-                let old_ep = SelectObject(mem_dc, HGDIOBJ(epen.0));
-                // Left outer wing -> bottom tip -> right outer wing
-                let _ = MoveToEx(mem_dc, cx_e - 9, cy_e - 8, None);
-                let _ = LineTo(mem_dc, cx_e - 7, cy_e + 4);
-                let _ = LineTo(mem_dc, cx_e, cy_e + 10);
-                let _ = LineTo(mem_dc, cx_e + 7, cy_e + 4);
-                let _ = LineTo(mem_dc, cx_e + 9, cy_e - 8);
-                // Inner crossed V/diamond ears
-                let _ = MoveToEx(mem_dc, cx_e - 9, cy_e - 8, None);
-                let _ = LineTo(mem_dc, cx_e - 3, cy_e + 1);
-                let _ = LineTo(mem_dc, cx_e, cy_e - 5);
-                let _ = LineTo(mem_dc, cx_e + 3, cy_e + 1);
-                let _ = LineTo(mem_dc, cx_e + 9, cy_e - 8);
-                // Lower diamond closure
-                let _ = MoveToEx(mem_dc, cx_e - 3, cy_e + 1, None);
-                let _ = LineTo(mem_dc, cx_e, cy_e + 6);
-                let _ = LineTo(mem_dc, cx_e + 3, cy_e + 1);
-                SelectObject(mem_dc, old_ep);
-                let _ = DeleteObject(HGDIOBJ(epen.0));
-                let _ = GdiFlush();
-                fix_alpha_nonzero_rect(dib_bits, w, h, dot_x, dot_y, box_s + 1, box_s + 1);
-            }
+            // Right-edge vertically centered mode indicator (hidden completely when !st.active)
+            render_mode_indicator(dib_bits, w, h, &st);
 
             // Watch Dogs 2 top-right Cash Skim popup (+$XX)
             if st.active && !st.cash_popup.is_empty() {
@@ -1304,26 +1523,45 @@ fn overlay_thread() {
                     let _ = GdiFlush();
                     fix_alpha_nonzero_rect(dib_bits, w, h, tx - d - 2, ty - d - 2, d * 2 + 5, d * 2 + 5);
 
-                    // Crisp straight rectangular Watch Dogs 1 Profiler Card placed away from the player
-                    let show_icon = is_ped && !st.target_id.is_empty();
-                    let card_w = if show_icon { 300 } else { 246 };
-                    let card_h = 112;
-                    let gap = 34;
-                    let player_sx = if st.phone_valid { (st.phone_sx * w as f32) as i32 } else { w / 2 };
-                    let place_right = if tx >= player_sx {
-                        tx + gap + card_w <= w - 36
+                    if let Some(veh_label) = st.prompts.strip_prefix("RC_BANNER:") {
+                        // Compact static bottom-center RC Drive banner so the vehicle view is completely unobstructed
+                        let txt = format!("Remote controlling {}  |", if veh_label.is_empty() { "Vehicle" } else { veh_label });
+                        let bw = (txt.len() as i32 * 7 + 138).clamp(280, 460);
+                        let bh = 32;
+                        let bx = (w - bw) / 2;
+                        let by = (h - bh - 34).max(16);
+                        fill_rect_rgb(mem_dc, bx, by, 3, bh, CARD_ACCENT_COLOR);
+                        fill_rect_rgb(mem_dc, bx + 3, by, bw - 3, bh, CARD_HEADER_COLOR);
+                        let _ = GdiFlush();
+                        fix_alpha_rect(dib_bits, w, h, bx, by, 3, bh, 255);
+                        fix_alpha_rect(dib_bits, w, h, bx + 3, by, bw - 3, bh, 228);
+                        SelectObject(mem_dc, HGDIOBJ(f_bold.0));
+                        let tw = (txt.len() as i32 * 7 + 6).min(bw - 125);
+                        draw_text_line(mem_dc, bx + 12, by, tw, bh, &txt, 0x00FFFFFF);
+                        let _ = draw_gamepad_badge(mem_dc, bx + 14 + tw, by + 5, "B", 0, "Disconnect");
+                        let _ = GdiFlush();
+                        fix_alpha_nonzero_rect(dib_bits, w, h, bx, by, bw, bh);
                     } else {
-                        tx - gap - card_w < 24
-                    };
-                    let cx = if place_right {
-                        tx + gap
-                    } else {
-                        tx - gap - card_w
-                    }.clamp(24, (w - card_w - 36).max(24));
-                    let tilt_dir = if place_right { 1 } else { -1 };
-                    let cy = (ty - card_h / 2).clamp(52, (h - card_h - 86).max(52));
+                        // Crisp straight rectangular Watch Dogs 1 Profiler Card placed away from the player
+                        let card_w = 270;
+                        let card_h = 104;
+                        let gap = 34;
+                        let player_sx = if st.phone_valid { (st.phone_sx * w as f32) as i32 } else { w / 2 };
+                        let place_right = if tx >= player_sx {
+                            tx + gap + card_w <= w - 36
+                        } else {
+                            tx - gap - card_w < 24
+                        };
+                        let cx = if place_right {
+                            tx + gap
+                        } else {
+                            tx - gap - card_w
+                        }.clamp(24, (w - card_w - 36).max(24));
+                        let tilt_dir = if place_right { 1 } else { -1 };
+                        let cy = (ty - card_h / 2).clamp(52, (h - card_h - 86).max(52));
 
-                    render_profile_card(mem_dc, dib_bits, w, h, cx, cy, card_w, card_h, tilt_dir, f_title, f_bold, f_norm, &st);
+                        render_profile_card(mem_dc, dib_bits, w, h, cx, cy, card_w, card_h, tilt_dir, f_title, f_bold, f_norm, &st);
+                    }
                 }
             }
 
@@ -1805,5 +2043,223 @@ mod tests {
         assert_eq!(compute_debug_bar_width(10, 360), Some(320));
         assert_eq!(compute_debug_bar_width(10, 1920), Some(320));
         assert_eq!(compute_debug_bar_width(500, 1920), Some(1880));
+    }
+
+    #[test]
+    fn mode_indicator_is_completely_hidden_when_inactive() {
+        let w = 800i32;
+        let h = 600i32;
+        let mut buf = vec![0u32; (w * h) as usize];
+        let mut st = HudState::default();
+        st.active = false;
+        st.enabled = true;
+        unsafe {
+            render_mode_indicator(buf.as_mut_ptr(), w, h, &st);
+        }
+        let dot_x = w - MODE_BOX_SIZE - MODE_BOX_RIGHT_MARGIN;
+        let dot_y = h / 2 - MODE_BOX_SIZE / 2;
+        for y in dot_y..(dot_y + MODE_BOX_SIZE) {
+            for x in dot_x..(dot_x + MODE_BOX_SIZE) {
+                assert_eq!(
+                    buf[(y * w + x) as usize],
+                    0,
+                    "expected zero pixel at ({}, {}) when !st.active",
+                    x,
+                    y
+                );
+            }
+        }
+        assert!(buf.iter().all(|&p| p == 0), "entire DIB must remain untouched when !st.active");
+    }
+
+    #[test]
+    fn mode_indicator_renders_blue_box_and_antialiased_phone_hacker_glyph_when_active() {
+        let w = 800i32;
+        let h = 600i32;
+        let mut buf = vec![0u32; (w * h) as usize];
+        let mut st = HudState::default();
+        st.active = true;
+        st.enabled = true;
+        unsafe {
+            render_mode_indicator(buf.as_mut_ptr(), w, h, &st);
+        }
+
+        let dot_x = w - MODE_BOX_SIZE - MODE_BOX_RIGHT_MARGIN;
+        let dot_y = h / 2 - MODE_BOX_SIZE / 2;
+        let mut blue_bg_pixels = 0usize;
+        let mut white_glyph_pixels = 0usize;
+        let mut dark_screen_pixels = 0usize;
+        let mut aa_edge_pixels = 0usize;
+
+        for y in dot_y..(dot_y + MODE_BOX_SIZE) {
+            for x in dot_x..(dot_x + MODE_BOX_SIZE) {
+                let px = buf[(y * w + x) as usize];
+                let a = (px >> 24) & 0xFF;
+                let r = (px >> 16) & 0xFF;
+                let g = (px >> 8) & 0xFF;
+                let b = px & 0xFF;
+                if a > 0 && a < 235 {
+                    aa_edge_pixels += 1;
+                }
+                if a >= 230 && b > 190 && g > 140 && r < 45 {
+                    blue_bg_pixels += 1;
+                }
+                if a >= 230 && r > 225 && g > 225 && b > 225 {
+                    white_glyph_pixels += 1;
+                }
+                if a >= 230 && r < 30 && g < 55 && b < 75 {
+                    dark_screen_pixels += 1;
+                }
+            }
+        }
+        assert!(blue_bg_pixels > 150, "expected blue rounded box pixels, got {}", blue_bg_pixels);
+        assert!(white_glyph_pixels > 40, "expected crisp white phone hacker glyph pixels, got {}", white_glyph_pixels);
+        assert!(dark_screen_pixels > 30, "expected dark smartphone screen inset pixels, got {}", dark_screen_pixels);
+        assert!(aa_edge_pixels > 10, "expected anti-aliased corner/edge pixels, got {}", aa_edge_pixels);
+
+        // Standby mode should use orange/amber box instead of blue
+        let mut buf_standby = vec![0u32; (w * h) as usize];
+        st.enabled = false;
+        unsafe {
+            render_mode_indicator(buf_standby.as_mut_ptr(), w, h, &st);
+        }
+        let sample_px = buf_standby[((dot_y + 4) * w + (dot_x + 4)) as usize];
+        let sr = (sample_px >> 16) & 0xFF;
+        let sb = sample_px & 0xFF;
+        assert!(sr > 200 && sb < 60, "expected standby orange box pixel, got 0x{:08X}", sample_px);
+    }
+
+    #[test]
+    fn emotion_icon_fits_exclusively_in_update_row_with_smooth_aa_and_zero_foot_spill() {
+        unsafe {
+            let w = 800i32;
+            let h = 600i32;
+            let mem_dc = CreateCompatibleDC(None);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits_ptr: *mut c_void = std::ptr::null_mut();
+            let dib = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0)
+                .expect("CreateDIBSection failed");
+            SelectObject(mem_dc, HGDIOBJ(dib.0));
+            let bits = bits_ptr as *mut u32;
+
+            let font_name = wide("Bahnschrift");
+            let f_title = CreateFontW(21, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+            let f_bold = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+            let f_norm = CreateFontW(14, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+            SetBkMode(mem_dc, TRANSPARENT);
+
+            let cx = 60;
+            let cy = 80;
+            let card_w = 300;
+            let card_h = 112;
+            let hdr_h = 28;
+            let fact_h = 38;
+
+            for seed in 0..5u64 {
+                std::ptr::write_bytes(bits, 0, (w * h) as usize);
+                let mut st = HudState::default();
+                st.target_id = seed.to_string();
+                st.profile_category = "Ped".into();
+                st.name = "Alex Rivera".into();
+                st.fact = "Bought three iced coffees in a row".into();
+                st.job_line = "Marine Mechanic".into();
+                st.age_line = "Age: 28  |  $42000  |  5m".into();
+
+                render_profile_card(mem_dc, bits, w, h, cx, cy, card_w, card_h, 1, f_title, f_bold, f_norm, &st);
+
+                let ix = cx + 10;
+                let iy = cy + hdr_h + (fact_h - 30) / 2;
+                let mut icon_pixels = 0usize;
+                let mut smooth_aa_pixels = 0usize;
+
+                // Expected premultiplied white fact background pixel for CARD_FACT_BG_COLOR (0xF4) at alpha 246
+                let bg_c = (0xF4u32 * CARD_FACT_BG_ALPHA as u32) / 255;
+                let expected_fact_bg = (CARD_FACT_BG_ALPHA as u32) << 24 | (bg_c << 16) | (bg_c << 8) | bg_c;
+
+                for py in (cy + hdr_h)..(cy + hdr_h + fact_h) {
+                    for px in ix..(ix + 30) {
+                        let v = *bits.add(py as usize * w as usize + px as usize);
+                        let a = (v >> 24) & 0xFF;
+                        assert!(
+                            a >= CARD_FACT_BG_ALPHA as u32 && a <= 255,
+                            "unexpected alpha {} in fact icon region",
+                            a
+                        );
+                        if v != expected_fact_bg {
+                            icon_pixels += 1;
+                            if a > CARD_FACT_BG_ALPHA as u32 && a < 255 {
+                                smooth_aa_pixels += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(icon_pixels > 250, "seed {} expected >250 icon pixels, got {}", seed, icon_pixels);
+                assert!(smooth_aa_pixels > 20, "seed {} expected smooth AA edge alphas (247..254), got {}", seed, smooth_aa_pixels);
+
+                // Top and bottom margins inside fact row outside icon bounds (iy..iy+30) must be clean fact bg
+                for py in (cy + hdr_h)..iy {
+                    for px in ix..(ix + 30) {
+                        let v = *bits.add(py as usize * w as usize + px as usize);
+                        assert_eq!(
+                            v, expected_fact_bg,
+                            "seed {} emotion icon spilled into top fact margin at ({}, {}): 0x{:08X}",
+                            seed, px, py, v
+                        );
+                    }
+                }
+                for py in (iy + 30)..(cy + hdr_h + fact_h) {
+                    for px in ix..(ix + 30) {
+                        let v = *bits.add(py as usize * w as usize + px as usize);
+                        assert_eq!(
+                            v, expected_fact_bg,
+                            "seed {} emotion icon spilled into bottom fact margin at ({}, {}): 0x{:08X}",
+                            seed, px, py, v
+                        );
+                    }
+                }
+
+                // Foot row directly under icon (cx+10..cx+40, cy+hdr_h+fact_h..cy+hdr_h+fact_h+4) must remain untouched dark body
+                for py in (cy + hdr_h + fact_h)..(cy + hdr_h + fact_h + 4) {
+                    for px in ix..(ix + 30) {
+                        let v = *bits.add(py as usize * w as usize + px as usize);
+                        assert_eq!(
+                            (v >> 24) & 0xFF,
+                            CARD_BODY_ALPHA as u32,
+                            "seed {} emotion icon spilled into foot row at ({}, {}): 0x{:08X}",
+                            seed, px, py, v
+                        );
+                    }
+                }
+            }
+
+            let _ = DeleteObject(HGDIOBJ(f_title.0));
+            let _ = DeleteObject(HGDIOBJ(f_bold.0));
+            let _ = DeleteObject(HGDIOBJ(f_norm.0));
+            let _ = DeleteObject(HGDIOBJ(dib.0));
+            let _ = DeleteDC(mem_dc);
+        }
+    }
+
+    #[test]
+    fn ped_prompt_badge_parses_panic_flee_label() {
+        let rows = parse_prompt_rows("[A] Shock Phone  [X] Skim Cash  [Y] Panic / Flee", 0);
+        assert_eq!(rows, vec![("A", "Shock Phone"), ("X", "Skim Cash"), ("Y", "Panic / Flee")]);
+
+        let crypto_rows = parse_prompt_rows("[A] Shock Phone  [X] Skim Crypto  [Y] Panic / Flee", 45);
+        assert_eq!(
+            crypto_rows,
+            vec![("A", "Shock Phone"), ("X", "Draining Crypto"), ("Y", "Panic / Flee")]
+        );
     }
 }
