@@ -1742,22 +1742,14 @@ vise.on_tick(function(dt: number)
         return
     end
 
-    -- Strict check: only show overlay when loaded into the world AND player is controllable
-    local controllable = true
-    if has_native("PLAYER::PLAYER_ID") and has_native("PLAYER::IS_PLAYER_CONTROL_ON") then
-        local ok_id, pid = pcall(vise.native.call, "PLAYER::PLAYER_ID", "->i32")
-        if ok_id and type(pid) == "number" then
-            local ok_ctrl, ctrl = pcall(vise.native.call, "PLAYER::IS_PLAYER_CONTROL_ON", "i32->b", pid)
-            if ok_ctrl and type(ctrl) == "boolean" then
-                controllable = ctrl
-            end
-        end
-    end
-    STATE.in_game = controllable
+    local ok_pos, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
+    note_native_err("ENTITY::GET_ENTITY_COORDS", ok_pos, px)
+    local in_world = ok_pos and finite(px) and finite(py) and (px * px + py * py) > 1.0
+    STATE.in_game = in_world
 
     tick_shocked_peds()
 
-    if not controllable then
+    if not in_world then
         STATE.active = false
         STATE.target = nil
         STATE.peers = {}
