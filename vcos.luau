@@ -75,6 +75,8 @@ type PedProfile = {
 }
 
 type PeerMarker = {
+    handle: string,
+    z_off: number,
     sx: number,
     sy: number,
     kind: string,
@@ -142,8 +144,12 @@ local STATE = {
     crypto_drain = nil :: { handle: string, name: string, start_t: number, duration: number, reward: number }?,
     spinout = nil :: { veh: string, elapsed: number, duration: number, dir: number, speed: number }?,
     nearby_ped_handles = {} :: { string },
+    shocked_peds = {} :: { { handle: string, wake_at: number } },
+    enrage_rel_group = 0,
+    in_game = false,
     rc_veh = "",
     rc_speed = 0.0,
+    rc_steer = 0.0,
     b_consumed_rc = false,
 }
 
@@ -1134,7 +1140,10 @@ local function find_target(me: string, px: number, py: number, pz: number)
         end
         if item.t.handle ~= final_handle then
             local kind_ch = if item.t.kind == "vehicle" then "V" elseif item.t.kind == "atm" then "A" else "P"
+            local z_off = if item.t.kind == "atm" then 0.55 elseif item.t.kind == "vehicle" then 0.25 else 0.08
             table.insert(peers_out, {
+                handle = item.t.handle,
+                z_off = z_off,
                 sx = item.t.sx,
                 sy = item.t.sy,
                 kind = kind_ch,
@@ -1180,7 +1189,7 @@ local function tick_crypto_drain(px: number, py: number, pz: number)
         local ok2, r2 = pcall(vise.native.call, "PED::IS_PED_FLEEING", "h->b", d.handle)
         if ok2 and r2 == true then aggro = true end
     end
-    if dist > 9.5 or aggro then
+    if dist > 6.6 or aggro then
         STATE.crypto_drain = nil
         toast(if aggro then "Crypto Drain Aborted (Aggro)!" else "Crypto Drain Out of Range!")
         return
@@ -1234,10 +1243,50 @@ local function tick_spinout(step: number)
     if has_native("ENTITY::GET_ENTITY_HEADING") and has_native("ENTITY::SET_ENTITY_HEADING") then
         local okh, hdg = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEADING", "h->f32", s.veh)
         if okh and finite(hdg) then
-            local yaw_rate = steer * 68.0 * step
+            -- GTA VI 1.0.2.1 ENTITY::GET/SET_ENTITY_HEADING uses RADIANS
+            local yaw_rate = steer * 1.15 * step
             pcall(vise.native.call, "ENTITY::SET_ENTITY_HEADING", "h,f32->", s.veh, hdg + yaw_rate)
         end
     end
+end
+
+local function tick_shocked_peds()
+    local i = 1
+    while i <= #STATE.shocked_peds do
+        local entry = STATE.shocked_peds[i]
+        if STATE.clock >= entry.wake_at then
+            local h = entry.handle
+            if entity_exists(h) and not entity_is_dead(h) then
+                if has_native("PED::_REMOVE_KNOCKED_OUT_STATE") then
+                    pcall(vise.native.call, "PED::_REMOVE_KNOCKED_OUT_STATE", "h->", h)
+                end
+                if has_native("TASK::CLEAR_PED_TASKS") then
+                    pcall(vise.native.call, "TASK::CLEAR_PED_TASKS", "h->", h)
+                end
+            end
+            table.remove(STATE.shocked_peds, i)
+        else
+            i += 1
+        end
+    end
+end
+
+local function ensure_enrage_rel_group(): number
+    if STATE.enrage_rel_group ~= 0 then
+        return STATE.enrage_rel_group
+    end
+    if has_native("PED::ADD_RELATIONSHIP_GROUP") then
+        local grp_buf = buffer.create(8)
+        local ok, _res = pcall(vise.native.call, "PED::ADD_RELATIONSHIP_GROUP", "s,buf->b", "VCOS_ENRAGED", grp_buf)
+        if ok then
+            local gh = buffer.readu32(grp_buf, 0)
+            if gh ~= 0 then
+                STATE.enrage_rel_group = gh
+                return gh
+            end
+        end
+    end
+    return 0
 end
 
 local function tick_rc_drive(step: number)
@@ -1248,12 +1297,14 @@ local function tick_rc_drive(step: number)
     if not entity_exists(veh) then
         STATE.rc_veh = ""
         STATE.rc_speed = 0.0
+        STATE.rc_steer = 0.0
         toast("RC Link Lost")
         return
     end
     if pad_just_pressed("B") or key_just_pressed("BACKSPACE") then
         STATE.rc_veh = ""
         STATE.rc_speed = 0.0
+        STATE.rc_steer = 0.0
         STATE.b_consumed_rc = true
         if has_native("VEHICLE::SET_VEHICLE_STEER_BIAS") then
             pcall(vise.native.call, "VEHICLE::SET_VEHICLE_STEER_BIAS", "h,f32->", veh, 0.0)
@@ -1275,6 +1326,9 @@ local function tick_rc_drive(step: number)
             lx = 0.0
         end
     end
+
+    -- Smooth steering wheel interpolation so turning feels like driving from the passenger seat
+    STATE.rc_steer += (lx - STATE.rc_steer) * math.min(1.0, step * 6.5)
 
     if rt > 0.08 then
         STATE.rc_speed = math.min(24.0, STATE.rc_speed + rt * 14.0 * step)
@@ -1301,18 +1355,18 @@ local function tick_rc_drive(step: number)
         pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, true, true, false)
     end
     if has_native("VEHICLE::SET_VEHICLE_STEER_BIAS") then
-        pcall(vise.native.call, "VEHICLE::SET_VEHICLE_STEER_BIAS", "h,f32->", veh, -lx * 0.7)
+        pcall(vise.native.call, "VEHICLE::SET_VEHICLE_STEER_BIAS", "h,f32->", veh, -STATE.rc_steer * 0.72)
     end
     if has_native("VEHICLE::SET_VEHICLE_FORWARD_SPEED") then
         pcall(vise.native.call, "VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->", veh, STATE.rc_speed, false)
     end
-    -- Ground-locked manual steering via heading rotation (NEVER APPLY_FORCE_TO_ENTITY, which launched cars skyward)
-    if math.abs(lx) > 0.10 and math.abs(STATE.rc_speed) > 0.35 and has_native("ENTITY::GET_ENTITY_HEADING") and has_native("ENTITY::SET_ENTITY_HEADING") then
+    -- Smooth radian heading rotation (GTA VI 1.0.2.1 GET/SET_ENTITY_HEADING uses RADIANS, not degrees!)
+    if math.abs(STATE.rc_steer) > 0.04 and math.abs(STATE.rc_speed) > 0.25 and has_native("ENTITY::GET_ENTITY_HEADING") and has_native("ENTITY::SET_ENTITY_HEADING") then
         local okh, hdg = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEADING", "h->f32", veh)
         if okh and finite(hdg) then
             local dir_sign = if STATE.rc_speed >= 0 then 1.0 else -1.0
-            local spd_factor = math.min(1.0, math.abs(STATE.rc_speed) / 8.0)
-            local yaw_delta = -lx * dir_sign * 78.0 * spd_factor * step
+            local spd_factor = math.min(1.0, math.abs(STATE.rc_speed) / 7.5)
+            local yaw_delta = -STATE.rc_steer * dir_sign * 1.45 * spd_factor * step
             pcall(vise.native.call, "ENTITY::SET_ENTITY_HEADING", "h,f32->", veh, hdg + yaw_delta)
         end
     end
@@ -1334,19 +1388,23 @@ local function handle_actions(_step: number, me: string)
 
     if t.kind == "ped" then
         if pad_just_pressed("A") or key_just_pressed("ENTER") then
-            -- Shock Phone: brief non-lethal knockout (2.4s) + scream/shock speech, NO downward force bleed-out
+            -- Shock Phone: non-lethal knockout + shocked scream + guaranteed stand-up after 3.2s
             if has_native("PED::SET_PED_CAN_RAGDOLL") then
                 local ok, err = pcall(vise.native.call, "PED::SET_PED_CAN_RAGDOLL", "h,b->", t.handle, true)
                 note_native_err("PED::SET_PED_CAN_RAGDOLL", ok, err)
             end
-            if has_native("TASK::TASK_KNOCKED_OUT") then
-                local ok, err = pcall(vise.native.call, "TASK::TASK_KNOCKED_OUT", "h,f32,b->", t.handle, 2.4, true)
-                note_native_err("TASK::TASK_KNOCKED_OUT", ok, err)
+            if has_native("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE") then
+                pcall(vise.native.call, "AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", "h,s,s,i32->", t.handle, "GENERIC_SHOCKED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED", 0)
             end
             if has_native("AUDIO::PLAY_PAIN") then
-                local ok, err = pcall(vise.native.call, "AUDIO::PLAY_PAIN", "h,i32,f32,b->", t.handle, 6, 1.0, false)
+                local ok, err = pcall(vise.native.call, "AUDIO::PLAY_PAIN", "h,i32,f32,b->", t.handle, 8, 1.0, false)
                 note_native_err("AUDIO::PLAY_PAIN", ok, err)
             end
+            if has_native("TASK::TASK_KNOCKED_OUT") then
+                local ok, err = pcall(vise.native.call, "TASK::TASK_KNOCKED_OUT", "h,f32,b->", t.handle, 2.2, true)
+                note_native_err("TASK::TASK_KNOCKED_OUT", ok, err)
+            end
+            table.insert(STATE.shocked_peds, { handle = t.handle, wake_at = STATE.clock + 3.2 })
             play_sfx("shock.mp3")
             log(string.format("hack: shock_phone ped=%s", t.display_name))
             toast("Shock Phone!")
@@ -1397,6 +1455,37 @@ local function handle_actions(_step: number, me: string)
                 end
             end
             if rival ~= nil and has_native("TASK::TASK_COMBAT_PED") then
+                -- Configure ONLY the targeted ped to stop fleeing, hate the rival's group, shout, and fight!
+                if has_native("TASK::CLEAR_PED_TASKS") then
+                    pcall(vise.native.call, "TASK::CLEAR_PED_TASKS", "h->", t.handle)
+                end
+                if has_native("PED::SET_PED_FLEE_ATTRIBUTES") then
+                    pcall(vise.native.call, "PED::SET_PED_FLEE_ATTRIBUTES", "h,i32,b->", t.handle, 0, false)
+                end
+                if has_native("PED::SET_PED_COMBAT_ATTRIBUTES") then
+                    pcall(vise.native.call, "PED::SET_PED_COMBAT_ATTRIBUTES", "h,i32,b->", t.handle, 46, true) -- AlwaysFight
+                    pcall(vise.native.call, "PED::SET_PED_COMBAT_ATTRIBUTES", "h,i32,b->", t.handle, 5, true)  -- FightArmedWhenUnarmed
+                end
+                if has_native("PED::SET_PED_COMBAT_ABILITY") then
+                    pcall(vise.native.call, "PED::SET_PED_COMBAT_ABILITY", "h,i32->", t.handle, 2)
+                end
+                if has_native("PED::SET_PED_COMBAT_MOVEMENT") then
+                    pcall(vise.native.call, "PED::SET_PED_COMBAT_MOVEMENT", "h,i32->", t.handle, 2)
+                end
+                if has_native("PED::SET_PED_ALERTNESS") then
+                    pcall(vise.native.call, "PED::SET_PED_ALERTNESS", "h,i32->", t.handle, 3)
+                end
+                local enrage_grp = ensure_enrage_rel_group()
+                if enrage_grp ~= 0 and has_native("PED::GET_PED_RELATIONSHIP_GROUP_HASH") and has_native("PED::SET_PED_RELATIONSHIP_GROUP_HASH") and has_native("PED::SET_RELATIONSHIP_BETWEEN_GROUPS") then
+                    local okr, rival_grp = pcall(vise.native.call, "PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", rival)
+                    if okr and type(rival_grp) == "number" and rival_grp ~= 0 and rival_grp ~= 0x252FF97D then
+                        pcall(vise.native.call, "PED::SET_PED_RELATIONSHIP_GROUP_HASH", "h,u32->", t.handle, enrage_grp)
+                        pcall(vise.native.call, "PED::SET_RELATIONSHIP_BETWEEN_GROUPS", "i32,u32,u32->", 5, enrage_grp, rival_grp)
+                    end
+                end
+                if has_native("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE") then
+                    pcall(vise.native.call, "AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", "h,s,s,i32->", t.handle, "GENERIC_INSULT_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED", 0)
+                end
                 local ok1, err1 = pcall(vise.native.call, "TASK::TASK_COMBAT_PED", "h,h,u32,i32,i32,i32->", t.handle, rival, 0, 16, 0, 0)
                 note_native_err("TASK::TASK_COMBAT_PED", ok1, err1)
                 play_sfx("rage.mp3")
@@ -1410,6 +1499,7 @@ local function handle_actions(_step: number, me: string)
         if pad_just_pressed("A") or key_just_pressed("ENTER") then
             STATE.rc_veh = t.handle
             STATE.rc_speed = 0.0
+            STATE.rc_steer = 0.0
             play_sfx("generic.mp3")
             log(string.format("veh_link: rc_start dist=%.1fm", t.dist))
             toast("RC Drive Active — [RT/LT] Gas/Rev  [B] Disconnect")
@@ -1500,6 +1590,7 @@ local function emit_hud_payload(is_active: boolean)
         return out
     end
 
+    local in_game_s = if STATE.in_game then "1" else "0"
     if not is_active then
         local dbg = string.format("vcOS [F8/F9] st=%d mode=%d WAiNK=OFF",
             STATE.last_phone_state, CFG.waink_mode)
@@ -1509,7 +1600,7 @@ local function emit_hud_payload(is_active: boolean)
             "", "", "", "", "", "", "", "",
             if STATE.debug_on then "1" else "0",
             clean(dbg),
-            "",
+            "", "", "0", "", in_game_s,
         }, "~")
         pcall(vise.events.emit, "vcos:hud", payload)
         return
@@ -1537,9 +1628,9 @@ local function emit_hud_payload(is_active: boolean)
         local okc, cx, cy, cz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", cd.handle, true)
         if okc and finite(cx) then
             local rpts: { string } = {}
-            local rad = 9.5
-            for i = 0, 15 do
-                local ang = (i / 16) * math.pi * 2
+            local rad = 6.5
+            for i = 0, 19 do
+                local ang = (i / 20) * math.pi * 2
                 local on, rsx, rsy = project(cx + math.cos(ang) * rad, cy + math.sin(ang) * rad, cz - 0.85)
                 if on then
                     table.insert(rpts, string.format("%.3f,%.3f", rsx, rsy))
@@ -1582,6 +1673,7 @@ local function emit_hud_payload(is_active: boolean)
             peers_s,
             crypto_pct_s,
             ring_s,
+            in_game_s,
         }
     else
         fields = {
@@ -1599,6 +1691,9 @@ local function emit_hud_payload(is_active: boolean)
             clean(dbg),
             cash_s,
             peers_s,
+            crypto_pct_s,
+            ring_s,
+            in_game_s,
         }
     end
     pcall(vise.events.emit, "vcos:hud", table.concat(fields, "~"))
@@ -1638,6 +1733,39 @@ vise.on_tick(function(dt: number)
     local ok_me, me = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
     note_native_err("PLAYER::PLAYER_PED_ID", ok_me, me)
     if not ok_me or not vise.native.handle_valid(me) then
+        STATE.in_game = false
+        if STATE.was_active or STATE.inactive_emit_accum >= 0.5 then
+            STATE.was_active = false
+            STATE.inactive_emit_accum = 0.0
+            emit_hud_payload(false)
+        end
+        return
+    end
+
+    -- Strict check: only show overlay when loaded into the world AND player is controllable
+    local controllable = true
+    if has_native("PLAYER::PLAYER_ID") and has_native("PLAYER::IS_PLAYER_CONTROL_ON") then
+        local ok_id, pid = pcall(vise.native.call, "PLAYER::PLAYER_ID", "->i32")
+        if ok_id and type(pid) == "number" then
+            local ok_ctrl, ctrl = pcall(vise.native.call, "PLAYER::IS_PLAYER_CONTROL_ON", "i32->b", pid)
+            if ok_ctrl and type(ctrl) == "boolean" then
+                controllable = ctrl
+            end
+        end
+    end
+    STATE.in_game = controllable
+
+    tick_shocked_peds()
+
+    if not controllable then
+        STATE.active = false
+        STATE.target = nil
+        STATE.peers = {}
+        if STATE.was_active or STATE.inactive_emit_accum >= 0.35 then
+            STATE.was_active = false
+            STATE.inactive_emit_accum = 0.0
+            emit_hud_payload(false)
+        end
         return
     end
 
@@ -1741,6 +1869,18 @@ vise.on_tick(function(dt: number)
                 end
             end
         end
+        -- Re-project all peer diamonds at 60 Hz so vehicle/ped diamonds glide smoothly without jitter
+        for _, p in ipairs(STATE.peers) do
+            if entity_exists(p.handle) then
+                local okp, pex, pey, pez = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", p.handle, true)
+                if okp and finite(pex) then
+                    local on_p, psx, psy = project(pex, pey, pez + p.z_off)
+                    if on_p then
+                        p.sx, p.sy = psx, psy
+                    end
+                end
+            end
+        end
         STATE.scan_accum += step
         if STATE.enabled and STATE.scan_accum >= 0.09 and STATE.rc_veh == "" then
             STATE.scan_accum = 0.0
@@ -1757,7 +1897,7 @@ vise.on_tick(function(dt: number)
 end)
 
 vise.ui.on_hud(function()
-    if not CFG.master_enabled then
+    if not CFG.master_enabled or not STATE.in_game then
         return
     end
     local w, h = vise.ui.viewport_size()

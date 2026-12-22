@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, FillRect, GdiFlush, GetDC, LineTo, MoveToEx, Polygon,
-    ReleaseDC, RoundRect, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchBlt,
+    Arc, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, Ellipse, FillRect, GdiFlush, LineTo, MoveToEx,
+    RoundRect, SelectObject, SetBkMode, SetTextColor,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
     DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, FONT_QUALITY, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HALFTONE, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, PS_NULL, PS_SOLID, SRCCOPY, TRANSPARENT,
+    DT_VCENTER, DT_WORDBREAK, FONT_QUALITY, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HGDIOBJ,
+    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -156,6 +156,7 @@ struct HudState {
     peers: Vec<(f32, f32, char)>,
     crypto_pct: u8,
     crypto_ring: Vec<(f32, f32)>,
+    in_game: bool,
     profile_category: String,
     excluded_model_hex: Option<String>,
     state_seq: u64,
@@ -189,6 +190,7 @@ static HUD_STATE: Mutex<HudState> = Mutex::new(HudState {
     peers: Vec::new(),
     crypto_pct: 0,
     crypto_ring: Vec::new(),
+    in_game: false,
     profile_category: String::new(),
     excluded_model_hex: None,
     state_seq: 0,
@@ -368,7 +370,7 @@ fn parse_hud_payload(raw: &str, st: &mut HudState) -> bool {
     st.crypto_ring.clear();
     if let Some(ring_raw) = parts.get(25) {
         for entry in ring_raw.split(';') {
-            if st.crypto_ring.len() >= 20 {
+            if st.crypto_ring.len() >= 24 {
                 break;
             }
             let entry = entry.trim();
@@ -384,6 +386,7 @@ fn parse_hud_payload(raw: &str, st: &mut HudState) -> bool {
             }
         }
     }
+    st.in_game = parts.get(26).map(|s| *s == "1").unwrap_or(true);
     st.state_seq = st.state_seq.wrapping_add(1);
     st.updated_at = Some(Instant::now());
     true
@@ -678,78 +681,110 @@ unsafe fn fix_alpha_nonzero_rect(
     }
 }
 
-/// Draws a horizontally skewed parallelogram (subtle 3D perspective tilt)
-fn fill_skewed_band(
+/// Draws 1 of 5 bold-outlined stylized cartoon emotion icons (Happy, Sad, Angry, Sleepy, Scared)
+/// with NO horns and a completely transparent background.
+unsafe fn draw_emotion_icon(
     hdc: windows::Win32::Graphics::Gdi::HDC,
     x: i32,
     y: i32,
-    w: i32,
-    h: i32,
-    skew_top: i32,
-    skew_bot: i32,
-    rgb: u32,
+    size: i32,
+    seed: u64,
 ) {
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    unsafe {
-        let br = CreateSolidBrush(COLORREF(rgb));
-        let pen = CreatePen(PS_NULL, 0, COLORREF(0));
-        let old_b = SelectObject(hdc, HGDIOBJ(br.0));
-        let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
-        let pts = [
-            POINT { x: x + skew_top, y },
-            POINT { x: x + w + skew_top, y },
-            POINT { x: x + w + skew_bot, y: y + h },
-            POINT { x: x + skew_bot, y: y + h },
-        ];
-        let _ = Polygon(hdc, &pts);
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
-        let _ = DeleteObject(HGDIOBJ(br.0));
-        let _ = DeleteObject(HGDIOBJ(pen.0));
-    }
-}
+    let variant = (seed % 5) as u8;
+    // Win32 COLORREF is 0x00BBGGRR
+    let face_col: u32 = match variant {
+        0 => 0x006CE0FF, // Happy: warm sunny yellow RGB(255, 224, 108)
+        1 => 0x00F0B88C, // Sad: soft periwinkle blue RGB(140, 184, 240)
+        2 => 0x005C5CF0, // Angry: bold coral crimson RGB(240, 92, 92)
+        3 => 0x00E8A0DC, // Sleepy: pastel lavender RGB(220, 160, 232)
+        _ => 0x00C4E898, // Scared: pale mint teal RGB(152, 232, 196)
+    };
+    let ink: u32 = 0x00141414;
+    let cx = x + size / 2;
+    let cy = y + size / 2;
+    let r = (size / 2) - 4;
 
-/// Applies premultiplied alpha across a skewed band's bounding rows
-unsafe fn fix_alpha_skewed_band(
-    bits: *mut u32,
-    stride_w: i32,
-    h: i32,
-    x: i32,
-    y: i32,
-    band_w: i32,
-    band_h: i32,
-    skew_top: i32,
-    skew_bot: i32,
-    alpha: u8,
-) {
-    if band_w <= 0 || band_h <= 0 || stride_w <= 0 || h <= 0 {
-        return;
-    }
-    let y0 = y.clamp(0, h);
-    let y1 = y.saturating_add(band_h).clamp(0, h);
-    let a = alpha as u32;
-    let span = (y1 - y0).max(1) as f32;
-    for py in y0..y1 {
-        let t = (py - y) as f32 / span;
-        let sk = skew_top as f32 + (skew_bot - skew_top) as f32 * t;
-        let rx0 = (x as f32 + sk).floor() as i32;
-        let rx1 = (x as f32 + band_w as f32 + sk).ceil() as i32;
-        let x0 = rx0.clamp(0, stride_w);
-        let x1 = rx1.clamp(0, stride_w);
-        let row = bits.add((py * stride_w) as usize);
-        for px_i in x0..x1 {
-            let px = *row.add(px_i as usize);
-            if (px & 0x00FFFFFF) == 0 {
-                continue;
-            }
-            let r = ((px >> 16) & 0xFF) * a / 255;
-            let g = ((px >> 8) & 0xFF) * a / 255;
-            let b = (px & 0xFF) * a / 255;
-            *row.add(px_i as usize) = (a << 24) | (r << 16) | (g << 8) | b;
+    // Rounded cartoon head with thick 3px dark outline (no horns, transparent outside)
+    let br_face = CreateSolidBrush(COLORREF(face_col));
+    let pen_out = CreatePen(PS_SOLID, 3, COLORREF(ink));
+    let old_b = SelectObject(hdc, HGDIOBJ(br_face.0));
+    let old_p = SelectObject(hdc, HGDIOBJ(pen_out.0));
+    let _ = Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_p);
+    let _ = DeleteObject(HGDIOBJ(br_face.0));
+    let _ = DeleteObject(HGDIOBJ(pen_out.0));
+
+    let br_ink = CreateSolidBrush(COLORREF(ink));
+    let br_white = CreateSolidBrush(COLORREF(0x00FAFAFA));
+    let pen_feat = CreatePen(PS_SOLID, 2, COLORREF(ink));
+    let old_b2 = SelectObject(hdc, HGDIOBJ(br_ink.0));
+    let old_p2 = SelectObject(hdc, HGDIOBJ(pen_feat.0));
+
+    let eye_y = cy - 4;
+    let eye_dx = 9;
+    match variant {
+        0 => {
+            // HAPPY: bright round eyes + cheerful wide smile
+            let _ = Ellipse(hdc, cx - eye_dx - 3, eye_y - 3, cx - eye_dx + 3, eye_y + 3);
+            let _ = Ellipse(hdc, cx + eye_dx - 3, eye_y - 3, cx + eye_dx + 3, eye_y + 3);
+            let _ = Arc(hdc, cx - 10, cy - 2, cx + 10, cy + 13, cx - 10, cy + 5, cx + 10, cy + 5);
+        }
+        1 => {
+            // SAD: angled worried brows + eyes + cyan teardrop + frown
+            let _ = MoveToEx(hdc, cx - eye_dx - 5, eye_y - 5, None);
+            let _ = LineTo(hdc, cx - eye_dx + 4, eye_y - 8);
+            let _ = MoveToEx(hdc, cx + eye_dx + 5, eye_y - 5, None);
+            let _ = LineTo(hdc, cx + eye_dx - 4, eye_y - 8);
+            let _ = Ellipse(hdc, cx - eye_dx - 3, eye_y - 2, cx - eye_dx + 3, eye_y + 4);
+            let _ = Ellipse(hdc, cx + eye_dx - 3, eye_y - 2, cx + eye_dx + 3, eye_y + 4);
+            // Tiny teardrop under right eye
+            let br_tear = CreateSolidBrush(COLORREF(0x00FFEA70));
+            SelectObject(hdc, HGDIOBJ(br_tear.0));
+            let _ = Ellipse(hdc, cx + eye_dx + 3, eye_y + 4, cx + eye_dx + 8, eye_y + 10);
+            SelectObject(hdc, HGDIOBJ(br_ink.0));
+            let _ = DeleteObject(HGDIOBJ(br_tear.0));
+            // Frown arc
+            let _ = Arc(hdc, cx - 9, cy + 7, cx + 9, cy + 18, cx + 9, cy + 12, cx - 9, cy + 12);
+        }
+        2 => {
+            // ANGRY: sharp V-brows + fierce eyes + gritted white teeth bar
+            let _ = MoveToEx(hdc, cx - eye_dx - 5, eye_y - 8, None);
+            let _ = LineTo(hdc, cx - eye_dx + 5, eye_y - 3);
+            let _ = MoveToEx(hdc, cx + eye_dx + 5, eye_y - 8, None);
+            let _ = LineTo(hdc, cx + eye_dx - 5, eye_y - 3);
+            let _ = Ellipse(hdc, cx - eye_dx - 3, eye_y - 1, cx - eye_dx + 3, eye_y + 4);
+            let _ = Ellipse(hdc, cx + eye_dx - 3, eye_y - 1, cx + eye_dx + 3, eye_y + 4);
+            SelectObject(hdc, HGDIOBJ(br_white.0));
+            let _ = RoundRect(hdc, cx - 10, cy + 6, cx + 10, cy + 14, 4, 4);
+            let _ = MoveToEx(hdc, cx - 9, cy + 10, None);
+            let _ = LineTo(hdc, cx + 9, cy + 10);
+        }
+        3 => {
+            // SLEEPY: heavy flat closed eyelids + small yawn O mouth
+            let _ = MoveToEx(hdc, cx - eye_dx - 5, eye_y, None);
+            let _ = LineTo(hdc, cx - eye_dx + 4, eye_y + 1);
+            let _ = MoveToEx(hdc, cx + eye_dx - 4, eye_y + 1, None);
+            let _ = LineTo(hdc, cx + eye_dx + 5, eye_y);
+            let _ = Ellipse(hdc, cx - 4, cy + 6, cx + 4, cy + 13);
+        }
+        _ => {
+            // SCARED: wide white eyes with pinpoint pupils + open gasping mouth
+            SelectObject(hdc, HGDIOBJ(br_white.0));
+            let _ = Ellipse(hdc, cx - eye_dx - 5, eye_y - 5, cx - eye_dx + 5, eye_y + 5);
+            let _ = Ellipse(hdc, cx + eye_dx - 5, eye_y - 5, cx + eye_dx + 5, eye_y + 5);
+            SelectObject(hdc, HGDIOBJ(br_ink.0));
+            let _ = Ellipse(hdc, cx - eye_dx - 2, eye_y - 2, cx - eye_dx + 2, eye_y + 2);
+            let _ = Ellipse(hdc, cx + eye_dx - 2, eye_y - 2, cx + eye_dx + 2, eye_y + 2);
+            let _ = Ellipse(hdc, cx - 5, cy + 6, cx + 5, cy + 15);
         }
     }
+
+    SelectObject(hdc, old_b2);
+    SelectObject(hdc, old_p2);
+    let _ = DeleteObject(HGDIOBJ(br_ink.0));
+    let _ = DeleteObject(HGDIOBJ(br_white.0));
+    let _ = DeleteObject(HGDIOBJ(pen_feat.0));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -773,10 +808,10 @@ unsafe fn render_profile_card(
     let fact_h = 38;
     let foot_h = card_h - hdr_h - fact_h;
     let is_ped = st.profile_category != "Vehicle" && st.profile_category != "ATM";
-    let has_port = is_ped && st.target_id != "" && PORTRAIT_READY.load(Ordering::Relaxed);
-    let port_sz = if has_port { 62 } else { 0 };
-    let text_x = cx + 10 + if has_port { port_sz + 8 } else { 0 };
-    let text_w = card_w - 16 - if has_port { port_sz + 8 } else { 0 };
+    let has_icon = is_ped && !st.target_id.is_empty();
+    let icon_sz = if has_icon { 54 } else { 0 };
+    let text_x = cx + 10 + if has_icon { icon_sz + 8 } else { 0 };
+    let text_w = card_w - 16 - if has_icon { icon_sz + 8 } else { 0 };
 
     fill_rect_rgb(mem_dc, cx, cy, 3, card_h, CARD_ACCENT_COLOR);
     fill_rect_rgb(mem_dc, cx + 3, cy, card_w - 3, hdr_h, CARD_HEADER_COLOR);
@@ -789,18 +824,14 @@ unsafe fn render_profile_card(
     fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h, card_w - 3, fact_h, CARD_FACT_BG_ALPHA);
     fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h + fact_h, card_w - 3, foot_h, CARD_BODY_ALPHA);
 
-    // Optional 1-slot live head/neck portrait crop for peds ONLY (never for vehicles/ATMs)
-    if has_port {
-        if let Ok(port_dc_val) = PORTRAIT_DC.lock() {
-            if *port_dc_val != 0 {
-                let p_dc = windows::Win32::Graphics::Gdi::HDC(*port_dc_val as *mut c_void);
-                let px = cx + 8;
-                let py = cy + hdr_h + 6;
-                let _ = BitBlt(mem_dc, px, py, port_sz, port_sz, Some(p_dc), 0, 0, SRCCOPY);
-                let _ = GdiFlush();
-                fix_alpha_rect(dib_bits, w, h, px, py, port_sz, port_sz, 255);
-            }
-        }
+    // Stylized transparent-background emotion icon for peds ONLY (never vehicles/ATMs)
+    if has_icon {
+        let seed: u64 = st.target_id.parse().unwrap_or(1);
+        let ix = cx + 8;
+        let iy = cy + hdr_h + ((fact_h + foot_h - icon_sz) / 2);
+        draw_emotion_icon(mem_dc, ix, iy, icon_sz, seed);
+        let _ = GdiFlush();
+        fix_alpha_nonzero_rect(dib_bits, w, h, ix - 2, iy - 2, icon_sz + 4, icon_sz + 4);
     }
 
     // Thin Crypto Drain progress bar along bottom edge of header
@@ -862,9 +893,6 @@ unsafe fn render_profile_card(
     }
 }
 
-static PORTRAIT_READY: AtomicBool = AtomicBool::new(false);
-static PORTRAIT_DC: Mutex<usize> = Mutex::new(0);
-
 fn overlay_thread() {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
@@ -890,12 +918,14 @@ fn overlay_thread() {
             Err(_) => return,
         };
 
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        // Start hidden until player is loaded in-game and window is focused
+        let _ = ShowWindow(hwnd, SW_HIDE);
 
-        let font_name = wide("Segoe UI");
-        let f_title = CreateFontW(20, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+        // Modern condensed geometric font matching GTA VI / ViceHook UI
+        let font_name = wide("Bahnschrift");
+        let f_title = CreateFontW(21, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
         let f_bold = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
-        let f_norm = CreateFontW(13, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+        let f_norm = CreateFontW(14, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
 
         let start = Instant::now();
         let mut cur_w = 0i32;
@@ -911,29 +941,6 @@ fn overlay_thread() {
         let mem_dc = CreateCompatibleDC(None);
         let mut dib = windows::Win32::Graphics::Gdi::HBITMAP(std::ptr::null_mut());
         let mut dib_bits: *mut u32 = std::ptr::null_mut();
-
-        // Single reusable 62x62 portrait slot (only populated for peds, zero gallery storage)
-        let port_dc = CreateCompatibleDC(None);
-        let port_bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: 62,
-                biHeight: -62,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut port_bits: *mut c_void = std::ptr::null_mut();
-        if let Ok(pb) = CreateDIBSection(Some(port_dc), &port_bmi, DIB_RGB_COLORS, &mut port_bits, None, 0) {
-            SelectObject(port_dc, HGDIOBJ(pb.0));
-            SetStretchBltMode(port_dc, HALFTONE);
-            if let Ok(mut g) = PORTRAIT_DC.lock() {
-                *g = port_dc.0 as usize;
-            }
-        }
 
         while RUNNING.load(Ordering::Relaxed) {
             let mut msg = MSG::default();
@@ -999,7 +1006,7 @@ fn overlay_thread() {
             let st = HUD_STATE.lock().map(|g| g.clone()).unwrap_or_default();
             let fg = GetForegroundWindow();
             let game_focused = fg == game_hwnd || fg == hwnd;
-            let loaded_in_game = st.updated_at.is_some();
+            let loaded_in_game = st.updated_at.is_some() && st.in_game;
             if !game_focused || !loaded_in_game {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 std::thread::sleep(Duration::from_millis(120));
@@ -1174,23 +1181,6 @@ fn overlay_thread() {
                         last_tid = st.target_id.clone();
                         smooth_tx = st.tx;
                         smooth_ty = st.ty;
-                        if is_ped && st.head_sx.is_finite() && st.head_sy.is_finite() {
-                            let crop_s = 76i32;
-                            let hx = (st.head_sx * w as f32) as i32;
-                            let hy = (st.head_sy * h as f32) as i32;
-                            let sx0 = (hx - crop_s / 2).clamp(0, (w - crop_s).max(0));
-                            let sy0 = (hy - crop_s / 2).clamp(0, (h - crop_s).max(0));
-                            let src_dc = GetDC(Some(game_hwnd));
-                            if !src_dc.0.is_null() {
-                                let ok = StretchBlt(port_dc, 0, 0, 62, 62, Some(src_dc), sx0, sy0, crop_s, crop_s, SRCCOPY).as_bool();
-                                let _ = ReleaseDC(Some(game_hwnd), src_dc);
-                                PORTRAIT_READY.store(ok, Ordering::Relaxed);
-                            } else {
-                                PORTRAIT_READY.store(false, Ordering::Relaxed);
-                            }
-                        } else {
-                            PORTRAIT_READY.store(false, Ordering::Relaxed);
-                        }
                     } else {
                         // Smooth exponential interpolation so card & diamond glide effortlessly at 60 FPS
                         smooth_tx += (st.tx - smooth_tx) * 0.42;
@@ -1199,29 +1189,49 @@ fn overlay_thread() {
                     let tx = (smooth_tx * w as f32) as i32;
                     let ty = (smooth_ty * h as f32) as i32;
 
-                    // Watch Dogs Crypto Drain circular AOE ground ring (9.5m perimeter)
+                    // Watch Dogs Crypto Drain circular AOE ground ring (6.5m jittery signal line around ped)
                     if st.crypto_pct > 0 && st.crypto_ring.len() >= 3 {
                         let rpen = CreatePen(PS_SOLID, 2, COLORREF(0x00F5D826));
                         let old_rp = SelectObject(mem_dc, HGDIOBJ(rpen.0));
                         let n = st.crypto_ring.len();
-                        let mut prev_x = (st.crypto_ring[0].0 * w as f32) as i32;
-                        let mut prev_y = (st.crypto_ring[0].1 * h as f32) as i32;
-                        let _ = MoveToEx(mem_dc, prev_x, prev_y, None);
-                        let mut boxes = Vec::with_capacity(n);
-                        for i in 1..=n {
-                            let pt = st.crypto_ring[i % n];
-                            let cx_r = (pt.0 * w as f32) as i32;
-                            let cy_r = (pt.1 * h as f32) as i32;
-                            if (cx_r - prev_x).abs() < w / 2 && (cy_r - prev_y).abs() < h / 2 {
-                                let _ = LineTo(mem_dc, cx_r, cy_r);
-                                let mx = prev_x.min(cx_r) - 2;
-                                let my = prev_y.min(cy_r) - 2;
-                                boxes.push((mx, my, (prev_x.max(cx_r) - mx) + 4, (prev_y.max(cy_r) - my) + 4));
-                            } else {
-                                let _ = MoveToEx(mem_dc, cx_r, cy_r, None);
+                        let mut boxes = Vec::with_capacity(n * 2);
+                        for i in 0..n {
+                            let p0 = st.crypto_ring[i];
+                            let p1 = st.crypto_ring[(i + 1) % n];
+                            let x0 = p0.0 * w as f32;
+                            let y0 = p0.1 * h as f32;
+                            let x1 = p1.0 * w as f32;
+                            let y1 = p1.1 * h as f32;
+                            if (x1 - x0).abs() > (w as f32) * 0.45 || (y1 - y0).abs() > (h as f32) * 0.45 {
+                                continue;
                             }
-                            prev_x = cx_r;
-                            prev_y = cy_r;
+                            let mut prev_x = x0 as i32;
+                            let mut prev_y = y0 as i32;
+                            let _ = MoveToEx(mem_dc, prev_x, prev_y, None);
+                            for sub in 1..=3 {
+                                let sf = sub as f32 / 3.0;
+                                let mut nx = x0 + (x1 - x0) * sf;
+                                let mut ny = y0 + (y1 - y0) * sf;
+                                let seg_idx = i * 3 + sub;
+                                if sub < 3 {
+                                    nx += (t_sec * 34.0 + seg_idx as f32 * 4.9).sin() * 2.1;
+                                    ny += (t_sec * 27.0 + seg_idx as f32 * 3.7).cos() * 2.1;
+                                }
+                                let cur_x = nx as i32;
+                                let cur_y = ny as i32;
+                                // Subtle signal dropout holes in the AOE perimeter
+                                let hole = ((seg_idx * 5 + (t_sec * 9.0) as usize) % 7) == 0;
+                                if hole {
+                                    let _ = MoveToEx(mem_dc, cur_x, cur_y, None);
+                                } else {
+                                    let _ = LineTo(mem_dc, cur_x, cur_y);
+                                    let mx = prev_x.min(cur_x) - 2;
+                                    let my = prev_y.min(cur_y) - 2;
+                                    boxes.push((mx, my, (prev_x.max(cur_x) - mx) + 4, (prev_y.max(cur_y) - my) + 4));
+                                }
+                                prev_x = cur_x;
+                                prev_y = cur_y;
+                            }
                         }
                         SelectObject(mem_dc, old_rp);
                         let _ = DeleteObject(HGDIOBJ(rpen.0));
@@ -1231,39 +1241,49 @@ fn overlay_thread() {
                         }
                     }
 
-                    // Thin white Watch Dogs 2 line with subtle signal noise from character center
+                    // Textured Watch Dogs white signal line with animated dropout holes & depth
                     if st.line_on && st.phone_valid {
                         let px0 = st.phone_sx * w as f32;
                         let py0 = st.phone_sy * h as f32;
-                        let pen = CreatePen(PS_SOLID, 1, COLORREF(0x00F4F4F4));
-                        let old_pen = SelectObject(mem_dc, HGDIOBJ(pen.0));
+                        let pen_hi = CreatePen(PS_SOLID, 1, COLORREF(0x00F6F6F6));
+                        let pen_mid = CreatePen(PS_SOLID, 1, COLORREF(0x00A8B0B8));
+                        let old_pen = SelectObject(mem_dc, HGDIOBJ(pen_hi.0));
                         let mut prev_x = px0 as i32;
                         let mut prev_y = py0 as i32;
                         let _ = MoveToEx(mem_dc, prev_x, prev_y, None);
-                        const SEGS: usize = 18;
-                        let mut seg_boxes = [(0i32, 0i32, 0i32, 0i32); SEGS];
+                        const SEGS: usize = 28;
+                        let mut seg_boxes: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(SEGS);
                         for i in 1..=SEGS {
                             let f = i as f32 / SEGS as f32;
                             let mut nx = px0 + (tx as f32 - px0) * f;
                             let mut ny = py0 + (ty as f32 - py0) * f;
                             if i < SEGS {
                                 let env = (f * std::f32::consts::PI).sin();
-                                nx += (t_sec * 36.0 + i as f32 * 5.7).sin() * 1.4 * env;
-                                ny += (t_sec * 29.0 + i as f32 * 4.3).cos() * 1.4 * env;
+                                nx += (t_sec * 36.0 + i as f32 * 5.7).sin() * 2.2 * env;
+                                ny += (t_sec * 29.0 + i as f32 * 4.3).cos() * 2.2 * env;
                             }
                             let cur_px = nx as i32;
                             let cur_py = ny as i32;
-                            let _ = LineTo(mem_dc, cur_px, cur_py);
-                            let min_x = prev_x.min(cur_px) - 2;
-                            let min_y = prev_y.min(cur_py) - 2;
-                            let seg_w = (prev_x.max(cur_px) - min_x) + 3;
-                            let seg_h = (prev_y.max(cur_py) - min_y) + 3;
-                            seg_boxes[i - 1] = (min_x, min_y, seg_w, seg_h);
+                            let phase = (i * 7 + (t_sec * 11.0) as usize) % 9;
+                            if i > 1 && i < SEGS && (phase == 0 || phase == 4) {
+                                // Textured transparency hole in the signal stream
+                                let _ = MoveToEx(mem_dc, cur_px, cur_py, None);
+                            } else {
+                                let use_dim = phase == 2 || phase == 6;
+                                SelectObject(mem_dc, HGDIOBJ(if use_dim { pen_mid.0 } else { pen_hi.0 }));
+                                let _ = LineTo(mem_dc, cur_px, cur_py);
+                                let min_x = prev_x.min(cur_px) - 2;
+                                let min_y = prev_y.min(cur_py) - 2;
+                                let seg_w = (prev_x.max(cur_px) - min_x) + 3;
+                                let seg_h = (prev_y.max(cur_py) - min_y) + 3;
+                                seg_boxes.push((min_x, min_y, seg_w, seg_h));
+                            }
                             prev_x = cur_px;
                             prev_y = cur_py;
                         }
                         SelectObject(mem_dc, old_pen);
-                        let _ = DeleteObject(HGDIOBJ(pen.0));
+                        let _ = DeleteObject(HGDIOBJ(pen_hi.0));
+                        let _ = DeleteObject(HGDIOBJ(pen_mid.0));
                         let _ = GdiFlush();
                         for (bx, by, bw, bh) in seg_boxes {
                             fix_alpha_nonzero_rect(dib_bits, w, h, bx, by, bw, bh);
@@ -1285,8 +1305,8 @@ fn overlay_thread() {
                     fix_alpha_nonzero_rect(dib_bits, w, h, tx - d - 2, ty - d - 2, d * 2 + 5, d * 2 + 5);
 
                     // Crisp straight rectangular Watch Dogs 1 Profiler Card placed away from the player
-                    let show_port = is_ped && PORTRAIT_READY.load(Ordering::Relaxed);
-                    let card_w = if show_port { 306 } else { 246 };
+                    let show_icon = is_ped && !st.target_id.is_empty();
+                    let card_w = if show_icon { 300 } else { 246 };
                     let card_h = 112;
                     let gap = 34;
                     let player_sx = if st.phone_valid { (st.phone_sx * w as f32) as i32 } else { w / 2 };
@@ -1366,10 +1386,13 @@ fn play_sfx_file(filename: &str) {
         return;
     }
     let path = match std::env::current_exe() {
-        Ok(p) => p
-            .parent()
-            .map(|d| d.join("scripts").join("vcos_sfx").join(fname))
-            .unwrap_or_default(),
+        Ok(p) => {
+            let Some(d) = p.parent() else { return; };
+            let c1 = d.join("mods").join("vcOS").join("sfx").join(fname);
+            let c2 = d.join("mods").join("vcOS").join("payload").join("scripts").join("vcos_sfx").join(fname);
+            let c3 = d.join("scripts").join("vcos_sfx").join(fname);
+            if c1.exists() { c1 } else if c2.exists() { c2 } else { c3 }
+        }
         Err(_) => return,
     };
     if !path.exists() {

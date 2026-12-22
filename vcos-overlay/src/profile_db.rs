@@ -182,9 +182,12 @@ impl ProfileDb {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("mods").join("vcOS").join("data"));
+                candidates.push(dir.join("mods").join("vcOS").join("payload").join("scripts").join("vcos_data"));
                 candidates.push(dir.join("scripts").join("vcos_data"));
             }
         }
+        candidates.push(PathBuf::from(r"C:\Users\Ollie\AppData\Local\AmericasLauncher\sources\vodka\target\release\mods\vcOS\data"));
         candidates.push(PathBuf::from(r"C:\Users\Ollie\AppData\Local\AmericasLauncher\sources\vodka\target\release\scripts\vcos_data"));
         candidates.push(PathBuf::from(r"C:\Users\Ollie\.gemini\antigravity\scratch\vcOS\data"));
 

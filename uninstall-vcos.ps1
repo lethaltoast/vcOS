@@ -25,5 +25,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $VodkaDir "plugins\v
 Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $VodkaDir "scripts\vcos.luau")
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $VodkaDir "scripts\vcos_data")
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $VodkaDir "scripts\vcos_sfx")
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $VodkaDir "mods\vcOS\data")
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $VodkaDir "mods\vcOS\sfx")
 
 Write-Host "vcOS uninstalled from $VodkaDir" -ForegroundColor Yellow
