@@ -29,7 +29,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect,
-    GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, RegisterClassW,
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PeekMessageW, RegisterClassW,
     SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
     HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
     ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -1083,10 +1083,12 @@ unsafe fn render_profile_card(
     f_norm: windows::Win32::Graphics::Gdi::HFONT,
     st: &HudState,
 ) {
-    // Crisp straight rectangular Watch Dogs 1 card (exact FillRect, zero aliased diagonals)
-    let hdr_h = 28;
-    let fact_h = 38;
-    let foot_h = card_h - hdr_h - fact_h;
+    // Compact card layout: for Vehicle Link, drop the top header row and put "VEHICLE LINK" in the white bar
+    let is_veh_compact = st.profile_category == "Vehicle" || st.name == "VEHICLE LINK";
+    let hdr_h = if is_veh_compact { 0 } else { 28 };
+    let fact_h = if is_veh_compact { 30 } else { 38 };
+    let foot_h = if is_veh_compact { 26 } else { card_h - hdr_h - fact_h };
+    let draw_h = hdr_h + fact_h + foot_h;
     let is_ped = st.profile_category != "Vehicle" && st.profile_category != "ATM";
     let has_icon = is_ped && !st.target_id.is_empty();
     let icon_sz = if has_icon { 30 } else { 0 };
@@ -1095,14 +1097,18 @@ unsafe fn render_profile_card(
     let foot_text_x = cx + 10;
     let foot_text_w = card_w - 16;
 
-    fill_rect_rgb(mem_dc, cx, cy, 3, card_h, CARD_ACCENT_COLOR);
-    fill_rect_rgb(mem_dc, cx + 3, cy, card_w - 3, hdr_h, CARD_HEADER_COLOR);
+    fill_rect_rgb(mem_dc, cx, cy, 3, draw_h, CARD_ACCENT_COLOR);
+    if hdr_h > 0 {
+        fill_rect_rgb(mem_dc, cx + 3, cy, card_w - 3, hdr_h, CARD_HEADER_COLOR);
+    }
     fill_rect_rgb(mem_dc, cx + 3, cy + hdr_h, card_w - 3, fact_h, CARD_FACT_BG_COLOR);
     fill_rect_rgb(mem_dc, cx + 3, cy + hdr_h + fact_h, card_w - 3, foot_h, CARD_BODY_COLOR);
 
     let _ = GdiFlush();
-    fix_alpha_rect(dib_bits, w, h, cx, cy, 3, card_h, 255);
-    fix_alpha_rect(dib_bits, w, h, cx + 3, cy, card_w - 3, hdr_h, CARD_HEADER_ALPHA);
+    fix_alpha_rect(dib_bits, w, h, cx, cy, 3, draw_h, 255);
+    if hdr_h > 0 {
+        fix_alpha_rect(dib_bits, w, h, cx + 3, cy, card_w - 3, hdr_h, CARD_HEADER_ALPHA);
+    }
     fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h, card_w - 3, fact_h, CARD_FACT_BG_ALPHA);
     fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h + fact_h, card_w - 3, foot_h, CARD_BODY_ALPHA);
 
@@ -1118,33 +1124,40 @@ unsafe fn render_profile_card(
     }
 
     // Thin Crypto Drain progress bar along bottom edge of header
-    if st.crypto_pct > 0 {
+    if st.crypto_pct > 0 && hdr_h > 0 {
         let bw = ((card_w - 3) * st.crypto_pct as i32 / 100).max(4);
         fill_rect_rgb(mem_dc, cx + 3, cy + hdr_h - 3, bw, 3, 0x00F5D826);
         let _ = GdiFlush();
         fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h - 3, bw, 3, 255);
     }
 
-    // Line 1: Crisp white Name on dark header
-    SelectObject(mem_dc, HGDIOBJ(f_title.0));
-    draw_text_line(mem_dc, cx + 11, cy + 2, card_w - 18, 24, &st.name, CARD_NAME_TEXT_COLOR);
+    // Line 1: Crisp white Name on dark header (omitted on compact Vehicle Link card)
+    if hdr_h > 0 {
+        SelectObject(mem_dc, HGDIOBJ(f_title.0));
+        draw_text_line(mem_dc, cx + 11, cy + 2, card_w - 18, 24, &st.name, CARD_NAME_TEXT_COLOR);
+    }
 
-    // Line 2: Crisp dark bold Recent Update on WD1 white fact bar (2-line wrapped, vertically centered)
+    // Line 2: Crisp dark bold Recent Update (or "VEHICLE LINK" for compact vehicles) on WD1 white bar
     SelectObject(mem_dc, HGDIOBJ(f_bold.0));
-    draw_wrapped_centered(mem_dc, fact_text_x, cy + hdr_h + 2, fact_text_w, fact_h - 4, &st.fact, CARD_FACT_TEXT_COLOR);
+    let bar_txt = if is_veh_compact { "VEHICLE LINK" } else { st.fact.as_str() };
+    draw_wrapped_centered(mem_dc, fact_text_x, cy + hdr_h + 2, fact_text_w, fact_h - 4, bar_txt, CARD_FACT_TEXT_COLOR);
 
-    // Line 3 & 4: Occupation & Age/Income/Dist (full card width)
+    // Line 3 & 4: Occupation/Distance & Age (horizontal text prompts removed from Vehicle Link!)
     SelectObject(mem_dc, HGDIOBJ(f_norm.0));
-    draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 5, foot_text_w, 17, &st.job_line, 0x00EAEAEA);
-    draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 22, foot_text_w, 17, &st.age_line, 0x00D8C8B8);
+    if is_veh_compact {
+        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 4, foot_text_w, 18, &st.job_line, 0x00EAEAEA);
+    } else {
+        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 5, foot_text_w, 17, &st.job_line, 0x00EAEAEA);
+        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 22, foot_text_w, 17, &st.age_line, 0x00D8C8B8);
+    }
 
     let _ = GdiFlush();
-    fix_alpha_nonzero_rect(dib_bits, w, h, cx, cy, card_w, card_h);
+    fix_alpha_nonzero_rect(dib_bits, w, h, cx, cy, card_w, draw_h);
 
     // Vertical actions listed OUTSIDE below the card with soft dark stroke + GTA VI button icons
     SelectObject(mem_dc, HGDIOBJ(f_bold.0));
     let act_x = cx + 4;
-    let mut act_y = cy + card_h + 6;
+    let mut act_y = cy + draw_h + 6;
     let rows = parse_prompt_rows(&st.prompts, st.crypto_pct);
     for (btn, lbl) in &rows {
         if act_y + 22 < h - 8 {
@@ -1154,7 +1167,7 @@ unsafe fn render_profile_card(
     }
     if !rows.is_empty() {
         let _ = GdiFlush();
-        fix_alpha_nonzero_rect(dib_bits, w, h, act_x - 2, cy + card_h + 4, 210, rows.len() as i32 * 23 + 6);
+        fix_alpha_nonzero_rect(dib_bits, w, h, act_x - 2, cy + draw_h + 4, 210, rows.len() as i32 * 23 + 6);
     }
 }
 
@@ -1270,11 +1283,12 @@ fn overlay_thread() {
 
             let st = HUD_STATE.lock().map(|g| g.clone()).unwrap_or_default();
             let fg = GetForegroundWindow();
-            let game_focused = fg == game_hwnd || fg == hwnd;
+            let is_min = IsIconic(game_hwnd).as_bool();
+            let game_focused = !is_min && fg == game_hwnd;
             let loaded_in_game = st.updated_at.is_some() && st.in_game;
-            if !game_focused || !loaded_in_game {
+            if !game_focused || !loaded_in_game || (!st.active && !st.debug_on) {
                 let _ = ShowWindow(hwnd, SW_HIDE);
-                std::thread::sleep(Duration::from_millis(120));
+                std::thread::sleep(Duration::from_millis(80));
                 continue;
             }
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -1523,24 +1537,28 @@ fn overlay_thread() {
                     let _ = GdiFlush();
                     fix_alpha_nonzero_rect(dib_bits, w, h, tx - d - 2, ty - d - 2, d * 2 + 5, d * 2 + 5);
 
-                    if let Some(veh_label) = st.prompts.strip_prefix("RC_BANNER:") {
-                        // Compact static bottom-center RC Drive banner so the vehicle view is completely unobstructed
-                        let txt = format!("Remote controlling {}  |", if veh_label.is_empty() { "Vehicle" } else { veh_label });
-                        let bw = (txt.len() as i32 * 7 + 138).clamp(280, 460);
+                    if st.prompts.starts_with("RC_BANNER:") {
+                        // Top-middle static RC Drive card: "Remote control active" + centered [B] Disconnect underneath
+                        let bw = 228;
                         let bh = 32;
                         let bx = (w - bw) / 2;
-                        let by = (h - bh - 34).max(16);
+                        let by = 24;
                         fill_rect_rgb(mem_dc, bx, by, 3, bh, CARD_ACCENT_COLOR);
                         fill_rect_rgb(mem_dc, bx + 3, by, bw - 3, bh, CARD_HEADER_COLOR);
                         let _ = GdiFlush();
                         fix_alpha_rect(dib_bits, w, h, bx, by, 3, bh, 255);
-                        fix_alpha_rect(dib_bits, w, h, bx + 3, by, bw - 3, bh, 228);
+                        fix_alpha_rect(dib_bits, w, h, bx + 3, by, bw - 3, bh, 232);
                         SelectObject(mem_dc, HGDIOBJ(f_bold.0));
-                        let tw = (txt.len() as i32 * 7 + 6).min(bw - 125);
-                        draw_text_line(mem_dc, bx + 12, by, tw, bh, &txt, 0x00FFFFFF);
-                        let _ = draw_gamepad_badge(mem_dc, bx + 14 + tw, by + 5, "B", 0, "Disconnect");
+                        draw_text_line(mem_dc, bx + 16, by, bw - 24, bh, "Remote control active", 0x00FFFFFF);
                         let _ = GdiFlush();
                         fix_alpha_nonzero_rect(dib_bits, w, h, bx, by, bw, bh);
+
+                        // Centered [B] Disconnect prompt cleanly underneath the card
+                        let px = (w - 102) / 2;
+                        let py = by + bh + 7;
+                        let _ = draw_gamepad_badge(mem_dc, px, py, "B", 0, "Disconnect");
+                        let _ = GdiFlush();
+                        fix_alpha_nonzero_rect(dib_bits, w, h, px - 2, py - 2, 132, 26);
                     } else {
                         // Crisp straight rectangular Watch Dogs 1 Profiler Card placed away from the player
                         let card_w = 270;

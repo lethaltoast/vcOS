@@ -152,6 +152,7 @@ local STATE = {
     rc_veh = "",
     rc_speed = 0.0,
     rc_steer = 0.0,
+    rc_exit_block_until = 0.0,
     b_consumed_rc = false,
 }
 
@@ -748,7 +749,7 @@ local function build_ped_target(cand: string, px: number, py: number, pz: number
         display_initials = prof.initials,
         display_fact = prof.fact,
         display_job = prof.job,
-        display_age = string.format("Age %s  |  %s  |  %.0fm", prof.age, prof.income, dist),
+        display_age = string.format("Age %s  |  %.0fm", prof.age, dist),
     }
 end
 
@@ -768,7 +769,6 @@ local function build_veh_target(cand: string, px: number, py: number, pz: number
         return nil
     end
     local job_s = string.format("Distance: %.0fm", dist)
-    local age_s = "[A] RC Drive  [X] Eject All  [Y] Spin Out"
     return {
         kind = "vehicle",
         handle = cand,
@@ -780,15 +780,15 @@ local function build_veh_target(cand: string, px: number, py: number, pz: number
         sy = sy,
         name = "VEHICLE LINK",
         initials = "VH",
-        fact = "REMOTE DRIVE-BY-WIRE READY",
+        fact = "VEHICLE LINK",
         job_line = job_s,
-        age_line = age_s,
+        age_line = "",
         prompts = "[A] RC Drive   [X] Eject All   [Y] Spin Out",
         display_name = "VEHICLE LINK",
         display_initials = "VH",
-        display_fact = "REMOTE DRIVE-BY-WIRE READY",
+        display_fact = "VEHICLE LINK",
         display_job = job_s,
-        display_age = age_s,
+        display_age = "",
     }
 end
 
@@ -1570,7 +1570,9 @@ local function tick_rc_drive(step: number, me: string)
     if pad_just_pressed("B") or key_just_pressed("BACKSPACE") then
         stop_rc_drive(me)
         STATE.b_consumed_rc = true
-        toast("RC Disconnected (Back in Body)")
+        -- Swallow B/Cancel for 0.45s so disconnecting RC Drive NEVER puts the phone away
+        STATE.rc_exit_block_until = STATE.clock + 0.45
+        toast("RC Disconnected")
         return
     end
 
@@ -1798,21 +1800,8 @@ local function handle_actions(_step: number, me: string)
                 local ok, err = pcall(vise.native.call, "TASK::CLEAR_PED_TASKS", "h,b->", t.handle, true)
                 note_native_err("TASK::CLEAR_PED_TASKS", ok, err)
             end
-            if has_native("WEAPON::MAKE_PED_DROP_WEAPON") then
-                pcall(vise.native.call, "WEAPON::MAKE_PED_DROP_WEAPON", "h->", t.handle)
-            end
-            if has_native("WEAPON::_MAKE_PED_DROP_ALL_WEAPONS") then
-                pcall(vise.native.call, "WEAPON::_MAKE_PED_DROP_ALL_WEAPONS", "h->", t.handle)
-            end
-            if has_native("WEAPON::SET_CURRENT_PED_WEAPON") then
-                pcall(vise.native.call, "WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b->", t.handle, 0xA2719263, true)
-            end
-            if has_native("PED::SET_PED_COMBAT_ATTRIBUTES") then
-                pcall(vise.native.call, "PED::SET_PED_COMBAT_ATTRIBUTES", "h,i32,b->", t.handle, 46, false)
-                pcall(vise.native.call, "PED::SET_PED_COMBAT_ATTRIBUTES", "h,i32,b->", t.handle, 5, false)
-            end
             if has_native("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS") then
-                local ok, err = pcall(vise.native.call, "PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", t.handle, true)
+                local ok, err = pcall(vise.native.call, "PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", t.handle, false)
                 note_native_err("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", ok, err)
             end
             if has_native("PED::SET_PED_KEEP_TASK") then
@@ -1824,9 +1813,9 @@ local function handle_actions(_step: number, me: string)
                 pcall(vise.native.call, "PED::SET_PED_FLEE_ATTRIBUTES", "h,i32,b->", t.handle, 2, true)
                 pcall(vise.native.call, "PED::SET_PED_FLEE_ATTRIBUTES", "h,i32,b->", t.handle, 512, true)
             end
-            -- Pick the nearest OTHER ped as the fear source so they flee from nearby NPCs instead of drawing on the player
+            -- Pick the nearest OTHER ped as the fear/threat source; keep weapons so armed peds can react wildly!
             local fear_src: string = me
-            local best_fd = 12.0
+            local best_fd = 14.0
             for _, cand in ipairs(STATE.nearby_ped_handles) do
                 if cand ~= t.handle and cand ~= me and entity_exists(cand) and not entity_is_dead(cand) then
                     local okc, fx, fy, fz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", cand, true)
@@ -1855,7 +1844,13 @@ local function handle_actions(_step: number, me: string)
                 local ok, err = pcall(vise.native.call, "AUDIO::PLAY_PAIN", "h,i32,f32,b->", t.handle, 8, 1.0, false)
                 note_native_err("AUDIO::PLAY_PAIN", ok, err)
             end
-            if has_native("TASK::TASK_FLEE_PED") then
+            -- Instant panic sprint away (with high alert & movement speed)
+            if has_native("PED::SET_PED_ALERTNESS") then
+                pcall(vise.native.call, "PED::SET_PED_ALERTNESS", "h,i32->", t.handle, 3)
+            end
+            if has_native("TASK::TASK_SMART_FLEE_PED") then
+                pcall(vise.native.call, "TASK::TASK_SMART_FLEE_PED", "h,h,f32,i32,b,b->", t.handle, fear_src, 120.0, -1, false, false)
+            elseif has_native("TASK::TASK_FLEE_PED") then
                 local ok, err = pcall(vise.native.call, "TASK::TASK_FLEE_PED", "h,h,i32,u64->", t.handle, fear_src, 0, "0x0000000000000000")
                 note_native_err("TASK::TASK_FLEE_PED", ok, err)
             end
@@ -1881,7 +1876,7 @@ local function handle_actions(_step: number, me: string)
             log(string.format("veh_link: rc_start dist=%.1fm", t.dist))
             toast("RC Drive Active — [RT/LT] Gas/Rev  [B] Disconnect")
         elseif pad_just_pressed("X") or key_just_pressed("E") then
-            -- Open all 4 doors and eject driver & passengers
+            -- Open all 4 doors and FORCE-FLING driver & passengers out of the vehicle with ragdoll
             if has_native("VEHICLE::SET_VEHICLE_DOOR_OPEN") then
                 for door = 0, 3 do
                     local ok, err = pcall(vise.native.call, "VEHICLE::SET_VEHICLE_DOOR_OPEN", "h,i32,b,b->", t.handle, door, false, false)
@@ -1889,21 +1884,45 @@ local function handle_actions(_step: number, me: string)
                 end
             end
             local ejected = 0
-            if has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") and has_native("TASK::TASK_LEAVE_VEHICLE") then
+            local _ow, _vf, _vl, _vz, _dfx, _dfy, rx, ry, fok = read_vehicle_frame(t.handle)
+            local ok_vv, vvx, vvy, _vvz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h->v3", t.handle)
+            local base_vx = if ok_vv and finite(vvx) then vvx else 0.0
+            local base_vy = if ok_vv and finite(vvy) then vvy else 0.0
+            if has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") then
                 for seat = -1, 3 do
                     local oks, occ = pcall(vise.native.call, "VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", t.handle, seat)
                     note_native_err("VEHICLE::GET_PED_IN_VEHICLE_SEAT", oks, occ)
                     if oks and type(occ) == "string" and vise.native.handle_valid(occ) and occ ~= me and entity_exists(occ) then
-                        -- 16-byte NULL_HANDLE required by GTA VI 1.0.2.1 TASK_LEAVE_VEHICLE (flag 4160 = bail/eject!)
-                        local okl, errl = pcall(vise.native.call, "TASK::TASK_LEAVE_VEHICLE", "h,h,i32,h,u64,i32->", occ, t.handle, 4160, NULL_HANDLE, "0x0000000000000000", 0)
-                        note_native_err("TASK::TASK_LEAVE_VEHICLE", okl, errl)
+                        -- Force-bail immediately, pull clear of the door, ragdoll & launch outward so they tumble!
+                        if has_native("TASK::CLEAR_PED_TASKS_IMMEDIATELY") then
+                            pcall(vise.native.call, "TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", occ, false, false)
+                        end
+                        if has_native("TASK::TASK_LEAVE_VEHICLE") then
+                            pcall(vise.native.call, "TASK::TASK_LEAVE_VEHICLE", "h,h,i32,h,u64,i32->", occ, t.handle, 4160, NULL_HANDLE, "0x0000000000000000", 0)
+                        end
+                        local side = if (seat == -1 or seat == 1) then -1.0 else 1.0
+                        local s_rx = if fok > 0.5 then rx * side else side
+                        local s_ry = if fok > 0.5 then ry * side else 0.0
+                        local okp, ox, oy, oz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", occ, true)
+                        if okp and finite(ox) and has_native("ENTITY::SET_ENTITY_COORDS_NO_OFFSET") then
+                            pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b->", occ, ox + s_rx * 2.1, oy + s_ry * 2.1, oz + 0.35, false, false, false)
+                        end
+                        if has_native("PED::SET_PED_CAN_RAGDOLL") then
+                            pcall(vise.native.call, "PED::SET_PED_CAN_RAGDOLL", "h,b->", occ, true)
+                        end
+                        if has_native("TASK::TASK_KNOCKED_OUT") then
+                            pcall(vise.native.call, "TASK::TASK_KNOCKED_OUT", "h,f32,b->", occ, 3.8, true)
+                        end
+                        if has_native("ENTITY::SET_ENTITY_VELOCITY") then
+                            pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", occ, base_vx * 0.65 + s_rx * 7.5, base_vy * 0.65 + s_ry * 7.5, 4.8)
+                        end
                         ejected += 1
                     end
                 end
             end
             play_sfx("eject.mp3")
             log(string.format("veh_link: eject_all ejected=%d dist=%.1fm", ejected, t.dist))
-            toast(if ejected > 0 then string.format("Doors Open + Ejected %d!", ejected) else "All Doors Opened!")
+            toast(if ejected > 0 then string.format("Force-Ejected %d!", ejected) else "All Doors Opened!")
         elseif pad_just_pressed("Y") or key_just_pressed("Q") then
             -- Smooth natural acceleration & fishtail spin-out using real steering & velocity
             claim_vehicle_control(t.handle, true)
@@ -2128,7 +2147,15 @@ vise.on_tick(function(dt: number)
 
     local ok_pos, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
     note_native_err("ENTITY::GET_ENTITY_COORDS", ok_pos, px)
-    local in_world = ok_pos and finite(px) and finite(py) and (px * px + py * py) > 1.0
+    local is_paused = false
+    if has_native("HUD::IS_PAUSE_MENU_ACTIVE") then
+        local ok_pm, pm = pcall(vise.native.call, "HUD::IS_PAUSE_MENU_ACTIVE", "->b")
+        if ok_pm and pm == true then is_paused = true end
+    elseif has_native("UI::IS_PAUSE_MENU_ACTIVE") then
+        local ok_pm, pm = pcall(vise.native.call, "UI::IS_PAUSE_MENU_ACTIVE", "->b")
+        if ok_pm and pm == true then is_paused = true end
+    end
+    local in_world = (not is_paused) and ok_pos and finite(px) and finite(py) and (px * px + py * py) > 1.0
     STATE.in_game = in_world
 
     tick_shocked_peds()
@@ -2186,7 +2213,7 @@ vise.on_tick(function(dt: number)
     if STATE.waink_latched or STATE.waink_hook_active then
         if STATE.b_consumed_rc then
             STATE.b_consumed_rc = false
-        elseif STATE.rc_veh == "" and (pad_just_pressed("B") or key_just_pressed("BACKSPACE")) then
+        elseif STATE.rc_veh == "" and STATE.clock >= STATE.rc_exit_block_until and (pad_just_pressed("B") or key_just_pressed("BACKSPACE")) then
             STATE.waink_latched = false
             STATE.waink_hook_active = false
             STATE.hack_menu_open = false
@@ -2241,6 +2268,17 @@ vise.on_tick(function(dt: number)
 
     STATE.was_active = true
     STATE.lt_locked = pad_axis("LT") > 0.35 and STATE.rc_veh == ""
+
+    -- Suppress melee/kick (X), enter vehicle (Y), and attack while WAiNK/vcOS is active,
+    -- plus swallow B/Cancel briefly right after disconnecting RC Drive so the phone stays open.
+    if has_native("PAD::DISABLE_CONTROL_ACTION") then
+        pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, 0xCEFD9220, true) -- enter vehicle (Y)
+        pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, 0xB2F377E8, true) -- melee/kick (X)
+        pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, 0x07CE1E61, true) -- attack
+        if STATE.rc_veh ~= "" or STATE.clock < STATE.rc_exit_block_until then
+            pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, 0x156F7119, true) -- frontend cancel (B)
+        end
+    end
 
     tick_rc_drive(step, me)
     tick_spinout(step)

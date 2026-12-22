@@ -273,13 +273,12 @@ impl ProfileDb {
             .unwrap_or_else(|| "No recent records".into());
 
         let age = 19 + (seed % 48);
-        let inc = (14 + (seed % 85)) * 1000 + ((seed * 3) % 900);
 
         GeneratedProfile {
             name: format!("{} {}", first, last),
             fact,
             job_line: job,
-            age_income: format!("Age: {}  |  Income: ${}", age, inc),
+            age_income: format!("Age: {}", age),
             category: cat.to_string(),
             excluded: false,
         }
