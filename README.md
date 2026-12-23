@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="branding/vcos_wordmark.jpg" alt="vcOS Logo" width="100vw" />
+  <img src="branding/vcos_wordmark.jpg" alt="vcOS Logo" width="100%" />
 </p>
 
 # vcOS - Watch Dogs Ped &amp; Vehicle Hacking for GTA VI
