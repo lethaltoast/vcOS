@@ -77,9 +77,15 @@ Scan any nearby NPC on the streets of Leonida to uncover their generated name, o
 - **Vodka** (GTA VI `1.0.2.1`)
 - **VISE v0.9.5+** (`vise-luau.asi` + `scripts/lib/vise_helpers.luau`) — [Download VISE](https://github.com/letilav0/VISE/releases)
 
+## What's New in v1.0.1
+- **10s Cooldowns:** Added 10-second cooldowns on **Skim Cash / Crypto Drain** and **Panic / Flee**.
+- **Skimming Percentage Label:** Displays `Skimming cash <N>%` right beneath the Crypto Drain progress bar.
+- **No Hotkey Hijacking:** `F8`/`F9` debug/manual hotkeys are now **off by default** so they never conflict with Vodka's FPS counter hotkey.
+- **Live FruitBowl Sync:** Filter (`All Targets`, `Peds Only`, `Vehicles Only`) and scan radius changes now sync immediately from FruitBowl via `vise.events`.
+
 ## Installation (PortWatch &amp; Manual)
 
-1. Download **`vcOS-v1.0.0.zip`** from [Releases](https://github.com/lethaltoast/vcOS/releases).
+1. Download **`vcOS-v1.0.1.zip`** from [Releases](https://github.com/lethaltoast/vcOS/releases).
 2. Extract into `<VodkaDir>\mods\vcOS\` and run:
 
 ```powershell

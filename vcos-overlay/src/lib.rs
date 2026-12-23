@@ -1123,12 +1123,15 @@ unsafe fn render_profile_card(
         }
     }
 
-    // Thin Crypto Drain progress bar along bottom edge of header
+    // Thin Crypto Drain progress bar along bottom edge of header + percentage label
     if st.crypto_pct > 0 && hdr_h > 0 {
         let bw = ((card_w - 3) * st.crypto_pct as i32 / 100).max(4);
         fill_rect_rgb(mem_dc, cx + 3, cy + hdr_h - 3, bw, 3, 0x00F5D826);
         let _ = GdiFlush();
         fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h - 3, bw, 3, 255);
+        SelectObject(mem_dc, HGDIOBJ(f_norm.0));
+        let pct_lbl = format!("Skimming cash {}%", st.crypto_pct);
+        draw_text_line(mem_dc, cx + 11, cy + hdr_h + 1, card_w - 22, 16, &pct_lbl, 0x00B8860B);
     }
 
     // Line 1: Crisp white Name on dark header (omitted on compact Vehicle Link card)
