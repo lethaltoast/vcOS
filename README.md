@@ -74,8 +74,12 @@ Scan any nearby NPC on the streets of Leonida to uncover their generated name, o
 
 ## Requirements
 
-- **Vodka** (GTA VI `1.0.2.1`)
-- **VISE v0.9.5+** (`vise-luau.asi` + `scripts/lib/vise_helpers.luau`) — [Download VISE](https://github.com/letilav0/VISE/releases)
+- **Vodka**, **PengVIn** (Windows/Proton), **VIctory - Bogdy**, or **larp-more-better (LMB / CNF)** (GTA VI `1.0.2.1`)
+- **VISE v0.9.8+** (`vise-luau.asi` + `scripts/lib/vise_helpers.luau`) — [Download VISE](https://github.com/letilav0/VISE/releases)
+
+## What's New in v1.0.2
+- **Multi-Runner Support & Multi-Select Installer:** `install-vcos.ps1` now auto-detects **Vodka**, **PengVIn** (Windows/Proton), **VIctory - Bogdy**, and **larp-more-better (LMB / CNF)** — pick one, multiple (`1,2,3`), **All (`A`)**, or add a custom runner folder (`C`).
+- **CLI Flag Support:** Supports `-TargetDirs <dir1>,<dir2>` for scripted/PortWatch installs.
 
 ## What's New in v1.0.1
 - **10s Cooldowns:** Added 10-second cooldowns on **Skim Cash / Crypto Drain** and **Panic / Flee**.
@@ -85,7 +89,7 @@ Scan any nearby NPC on the streets of Leonida to uncover their generated name, o
 
 ## Installation (PortWatch &amp; Manual)
 
-1. Download **`vcOS-v1.0.1.zip`** from [Releases](https://github.com/lethaltoast/vcOS/releases).
+1. Download **`vcOS-v1.0.2.zip`** from [Releases](https://github.com/lethaltoast/vcOS/releases).
 2. Extract into `<VodkaDir>\mods\vcOS\` and run:
 
 ```powershell
