@@ -61,14 +61,14 @@ Scan any nearby NPC on the streets of Leonida to uncover their generated name, o
 - **`Y` / `Q` — Panic / Flee:** Sends the targeted ped into an instant screaming sprint away from nearby NPCs.
 
 ### Vehicle Link &amp; Hacks
-- **`A` / `Enter` — RC Drive:** Remotely drive targeted vehicles (`RT`/`W` gas, `LT`/`S` brake/reverse, `LX`/`A`/`D` steer) with realistic wheel steering and speed-coupled handling while a compact **Remote control active** banner sits cleanly at the top center. Press `B` to disconnect while staying in WAiNK mode.
+- **`A` / `Enter` — RC Drive:** Remotely drive targeted vehicles (`RT`/`W` gas, `LT`/`S` brake/reverse, `LX`/`A`/`D` steer) with realistic wheel steering and speed-coupled handling while a compact **Remote control active** banner sits cleanly at the top center. Press `X`/`E` during RC Drive to force-eject occupants, or `B`/`Backspace` to disconnect cleanly back into WAiNK mode without stowing the phone.
 - **`X` / `E` — Eject All:** Pops all 4 doors open, force-flings occupants clear of the vehicle, and ragdolls them.
 - **`Y` / `Q` — Spin Out:** Launches the vehicle into a randomized left or right acceleration and handbrake drift fishtail.
 
 ### Polish &amp; Quality of Life
 - **Seamless WAiNK Integration:** Only activates inside WAiNK mode (`DPAD Up` hold) and hides automatically when you pause, open the map/settings, minimize, or alt-tab.
 - **Custom SFX:** Watch Dogs-style audio cues for scanner open, target lock, shock, panic/flee, eject, and cash skim.
-- **Optional FruitBowl Integration:** Adjust target filters (**All Targets**, **Peds Only**, **Vehicles Only**) and scan radius live from [FruitBowl v1.2.2+](https://github.com/lethaltoast/FruitBowl).
+- **Optional FruitBowl Integration:** Adjust target filters (**All Targets**, **Peds Only**, **Vehicles Only**), scan radius, and HUD **UI Scale** (**Small 80% / Default 100% / Large 120% / X-Large 145%**) live from [FruitBowl v1.2.5+](https://github.com/lethaltoast/FruitBowl).
 
 ---
 
@@ -79,6 +79,9 @@ Scan any nearby NPC on the streets of Leonida to uncover their generated name, o
 
 ## What's New in v1.0.2
 - **Multi-Runner Support & Multi-Select Installer:** `install-vcos.ps1` now auto-detects **Vodka**, **PengVIn** (Windows/Proton), **VIctory - Bogdy**, and **larp-more-better (LMB / CNF)** — pick one, multiple (`1,2,3`), **All (`A`)**, or add a custom runner folder (`C`).
+- **Resolution-Aware & Live UI Scale:** Automatically scales the HUD proportionally to your game window resolution (1080p / 1440p / 4K) combined with your live **Small / Default / Large / X-Large** preset from FruitBowl.
+- **Radial Cooldown Indicators:** Actions on cooldown now show a clockwise radial greyout sweep on the button glyph, greyed-out text, and a live countdown timer (e.g. `Skim Crypto (8s)`).
+- **RC Drive Polish:** Added **`X` / `E` Force-Eject All** while remote-controlling a vehicle (shown right beside `[B] Disconnect` on the RC banner), plus rock-solid Player + Frontend `B`-suppression so disconnecting RC Drive never accidentally stows the phone.
 - **CLI Flag Support:** Supports `-TargetDirs <dir1>,<dir2>` for scripted/PortWatch installs.
 
 ## What's New in v1.0.1
@@ -107,7 +110,7 @@ The installer checks for **VISE v0.9.5+**, preserves existing VISE files, and ke
 | Ped | `A` | `Enter` | Shock Phone (6s stun + scream) |
 | Ped | `X` | `E` | Skim Cash / Crypto Drain |
 | Ped | `Y` | `Q` | Panic / Flee |
-| Vehicle | `A` | `Enter` | RC Drive (`RT`/`LT` throttle, `LX` steer, `B` disconnect) |
+| Vehicle | `A` | `Enter` | RC Drive (`RT`/`LT` throttle, `LX` steer, `X`/`E` eject, `B` disconnect) |
 | Vehicle | `X` | `E` | Force-Eject All |
 | Vehicle | `Y` | `Q` | Random Spin Out |
 | Debug | — | `F8` / `F9` | Toggle debug bar / manual test mode |
