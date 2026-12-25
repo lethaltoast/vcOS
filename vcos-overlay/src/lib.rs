@@ -560,22 +560,97 @@ fn draw_text_stroked(hdc: windows::Win32::Graphics::Gdi::HDC, x: i32, y: i32, w:
     draw_text_line(hdc, x, y, w, h, text, rgb);
 }
 
+/// Draw a radial cooldown greyout overlay directly onto the circular button glyph in `dib_bits`
+/// (`frac` in 0..=1 = remaining cooldown fraction; sweeps clockwise from 12 o'clock).
+unsafe fn draw_radial_cooldown_dib(
+    dib_bits: *mut u32,
+    w: i32,
+    h: i32,
+    cx: f32,
+    cy: f32,
+    rad: f32,
+    frac: f32,
+) {
+    if dib_bits.is_null() || w <= 0 || h <= 0 || frac <= 0.005 {
+        return;
+    }
+    let Some(len) = (w as usize).checked_mul(h as usize) else {
+        return;
+    };
+    let slice = std::slice::from_raw_parts_mut(dib_bits, len);
+    let sweep = frac.clamp(0.0, 1.0) * std::f32::consts::TAU;
+    let x0 = (cx - rad - 1.5).floor().max(0.0) as i32;
+    let y0 = (cy - rad - 1.5).floor().max(0.0) as i32;
+    let x1 = (cx + rad + 1.5).ceil().min((w - 1) as f32) as i32;
+    let y1 = (cy + rad + 1.5).ceil().min((h - 1) as f32) as i32;
+
+    for py in y0..=y1 {
+        let row_off = (py as usize) * (w as usize);
+        let dy = (py as f32 + 0.5) - cy;
+        for px in x0..=x1 {
+            let dx = (px as f32 + 0.5) - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > rad + 0.5 {
+                continue;
+            }
+            // Clockwise angle from 12 o'clock (-PI/2): 0 at top, TAU full circle
+            let mut ang = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
+            if ang < 0.0 {
+                ang += std::f32::consts::TAU;
+            }
+            let in_wedge = ang <= sweep;
+            let cov = (rad + 0.5 - dist).clamp(0.0, 1.0);
+            let idx = row_off + (px as usize);
+            let dst = slice[idx];
+            // Dark semi-opaque radial greyout on remaining wedge; subtle dim on recovered arc
+            let ov = if in_wedge {
+                RgbaPremul {
+                    r: 32.0 * 0.72 * cov,
+                    g: 34.0 * 0.72 * cov,
+                    b: 38.0 * 0.72 * cov,
+                    a: 0.72 * cov,
+                }
+            } else {
+                RgbaPremul {
+                    r: 90.0 * 0.25 * cov,
+                    g: 94.0 * 0.25 * cov,
+                    b: 100.0 * 0.25 * cov,
+                    a: 0.25 * cov,
+                }
+            };
+            slice[idx] = blend_premul_over_pixel(dst, ov);
+        }
+    }
+}
+
 /// GTA VI-style monochrome white-circle button glyph with dark outer stroke + stroked label
+/// Supports optional radial cooldown greyout (`cd_rem > 0.05`) and greyed-out countdown text.
+#[allow(clippy::too_many_arguments)]
 fn draw_gamepad_badge(
     hdc: windows::Win32::Graphics::Gdi::HDC,
+    dib_bits: *mut u32,
+    w: i32,
+    h: i32,
     x: i32,
     y: i32,
     letter: &str,
     _bg_rgb: u32,
     label: &str,
     scale: f32,
+    cd_rem: f32,
+    cd_tot: f32,
 ) -> i32 {
     unsafe {
         let sc = scale.clamp(0.5, 3.75);
         let d = (17.0 * sc).round() as i32;
         let top_off = (2.0 * sc).round() as i32;
-        let br = CreateSolidBrush(COLORREF(0x00F6F6F6)); // crisp GTA VI white circle
-        let pen = CreatePen(PS_SOLID, (2.0 * sc).round().max(1.0) as i32, COLORREF(0x00181818)); // soft dark stroke
+        let on_cd = cd_rem > 0.05 && cd_tot > 0.0;
+        let circle_rgb = if on_cd { 0x00A6A6A6 } else { 0x00F6F6F6 };
+        let letter_rgb = if on_cd { 0x00303030 } else { 0x00141414 };
+        let text_rgb = if on_cd { 0x00969696 } else { 0x00FFFFFF };
+
+        let br = CreateSolidBrush(COLORREF(circle_rgb));
+        let pen = CreatePen(PS_SOLID, (2.0 * sc).round().max(1.0) as i32, COLORREF(0x00181818));
         let old_b = SelectObject(hdc, HGDIOBJ(br.0));
         let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
         let _ = Ellipse(hdc, x, y + top_off, x + d, y + top_off + d);
@@ -584,16 +659,24 @@ fn draw_gamepad_badge(
         let _ = DeleteObject(HGDIOBJ(br.0));
         let _ = DeleteObject(HGDIOBJ(pen.0));
 
-        SetTextColor(hdc, COLORREF(0x00141414));
+        SetTextColor(hdc, COLORREF(letter_rgb));
         let mut r = RECT { left: x, top: y + top_off, right: x + d, bottom: y + top_off + d };
         let mut lbuf = wide(letter);
         let ln = lbuf.len().saturating_sub(1);
         DrawTextW(hdc, &mut lbuf[..ln], &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
+        if on_cd {
+            let _ = GdiFlush();
+            let rad = (d as f32) * 0.5;
+            let cx = x as f32 + rad;
+            let cy = (y + top_off) as f32 + rad;
+            draw_radial_cooldown_dib(dib_bits, w, h, cx, cy, rad, cd_rem / cd_tot);
+        }
+
         let gap = (5.0 * sc).round() as i32;
-        let lw = ((label.len() as f32 * 8.0 + 18.0) * sc).round().max(48.0 * sc) as i32;
+        let lw = ((label.len() as f32 * 8.5 + 20.0) * sc).round().max(52.0 * sc) as i32;
         let lh = (21.0 * sc).round() as i32;
-        draw_text_stroked(hdc, x + d + gap, y, lw, lh, label, 0x00FFFFFF);
+        draw_text_stroked(hdc, x + d + gap, y, lw, lh, label, text_rgb);
         x + d + gap + lw
     }
 }
@@ -1056,25 +1139,50 @@ unsafe fn render_mode_indicator(dib_bits: *mut u32, w: i32, h: i32, st: &HudStat
     render_mode_indicator_slice(slice, w, h, st);
 }
 
-fn parse_prompt_rows(prompts: &str, crypto_pct: u8) -> Vec<(&'static str, &'static str)> {
+fn parse_prompt_rows(prompts: &str, crypto_pct: u8) -> Vec<(&'static str, String, f32, f32)> {
+    let mut cd_map: HashMap<&str, (f32, f32)> = HashMap::new();
+    if let Some(pos) = prompts.find("|CD:") {
+        let cd_str = &prompts[pos + 4..];
+        for tok in cd_str.split(',') {
+            if let Some((btn, vals)) = tok.split_once('=') {
+                if let Some((rem_s, tot_s)) = vals.split_once('/') {
+                    if let (Ok(rem), Ok(tot)) = (rem_s.trim().parse::<f32>(), tot_s.trim().parse::<f32>()) {
+                        if rem > 0.05 && tot > 0.0 {
+                            cd_map.insert(btn.trim(), (rem, tot));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let with_cd = |btn: &'static str, base: &str| -> (&'static str, String, f32, f32) {
+        if let Some(&(rem, tot)) = cd_map.get(btn) {
+            let secs = rem.ceil().max(1.0) as i32;
+            (btn, format!("{base} ({secs}s)"), rem, tot)
+        } else {
+            (btn, base.to_string(), 0.0, 0.0)
+        }
+    };
+
     let mut rows = Vec::new();
     if prompts.contains("RC DRIVE") || prompts.contains("Disconnect") {
-        rows.push(("B", "Disconnect RC"));
+        rows.push(with_cd("X", "Eject All"));
+        rows.push(with_cd("B", "Disconnect RC"));
     } else if prompts.contains("Shock") {
-        rows.push(("A", "Shock Phone"));
+        rows.push(with_cd("A", "Shock Phone"));
         let skim_lbl = if prompts.contains("Skim Crypto") {
             if crypto_pct > 0 { "Draining Crypto" } else { "Skim Crypto" }
         } else {
             "Skim Cash"
         };
-        rows.push(("X", skim_lbl));
-        rows.push(("Y", "Panic / Flee"));
+        rows.push(with_cd("X", skim_lbl));
+        rows.push(with_cd("Y", "Panic / Flee"));
     } else if prompts.contains("RC Drive") {
-        rows.push(("A", "RC Drive"));
-        rows.push(("X", "Eject All"));
-        rows.push(("Y", "Spin Out"));
+        rows.push(with_cd("A", "RC Drive"));
+        rows.push(with_cd("X", "Eject All"));
+        rows.push(with_cd("Y", "Spin Out"));
     } else if prompts.contains("Jackpot") {
-        rows.push(("A", "Jackpot ATM"));
+        rows.push(with_cd("A", "Jackpot ATM"));
     }
     rows
 }
@@ -1180,15 +1288,15 @@ unsafe fn render_profile_card(
     let act_step = s(23.0).max(16);
     let mut act_y = cy + draw_h + s(6.0);
     let rows = parse_prompt_rows(&st.prompts, st.crypto_pct);
-    for (btn, lbl) in &rows {
+    for (btn, lbl, cd_rem, cd_tot) in &rows {
         if act_y + act_step < h - 8 {
-            let _ = draw_gamepad_badge(mem_dc, act_x, act_y, btn, 0, lbl, scale);
+            let _ = draw_gamepad_badge(mem_dc, dib_bits, w, h, act_x, act_y, btn, 0, lbl, scale, *cd_rem, *cd_tot);
             act_y += act_step;
         }
     }
     if !rows.is_empty() {
         let _ = GdiFlush();
-        fix_alpha_nonzero_rect(dib_bits, w, h, act_x - 2, cy + draw_h + s(4.0), s(230.0), rows.len() as i32 * act_step + s(8.0));
+        fix_alpha_nonzero_rect(dib_bits, w, h, act_x - 2, cy + draw_h + s(4.0), s(260.0), rows.len() as i32 * act_step + s(8.0));
     }
 }
 
@@ -1593,12 +1701,13 @@ fn overlay_thread() {
                         let _ = GdiFlush();
                         fix_alpha_nonzero_rect(dib_bits, w, h, bx, by, bw, bh);
 
-                        // Centered [B] Disconnect prompt cleanly underneath the card
-                        let px = (w - sc_i(102.0)) / 2;
+                        // Centered [X] Eject All  [B] Disconnect prompts cleanly underneath the card
+                        let px = (w - sc_i(220.0)) / 2;
                         let py = by + bh + sc_i(7.0);
-                        let _ = draw_gamepad_badge(mem_dc, px, py, "B", 0, "Disconnect", ui_sc);
+                        let next_x = draw_gamepad_badge(mem_dc, dib_bits, w, h, px, py, "X", 0, "Eject All", ui_sc, 0.0, 0.0);
+                        let _ = draw_gamepad_badge(mem_dc, dib_bits, w, h, next_x + sc_i(8.0), py, "B", 0, "Disconnect", ui_sc, 0.0, 0.0);
                         let _ = GdiFlush();
-                        fix_alpha_nonzero_rect(dib_bits, w, h, px - 2, py - 2, sc_i(140.0), sc_i(28.0));
+                        fix_alpha_nonzero_rect(dib_bits, w, h, px - 2, py - 2, sc_i(260.0), sc_i(28.0));
                     } else {
                         // Crisp straight rectangular Watch Dogs 1 Profiler Card placed away from the player
                         let card_w = sc_i(270.0);
