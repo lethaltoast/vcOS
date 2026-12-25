@@ -104,6 +104,9 @@ local STATE = {
     cash_popup_text = "",
     cash_popup_until = 0.0,
     debug_on = false,
+    hotkeys_enabled = false,
+    skim_cd_until = 0.0,
+    panic_cd_until = 0.0,
     last_phone_state = -999,
     last_phone_mode = -999,
     last_item_task = false,
@@ -423,7 +426,39 @@ local function sync_config_from_storage()
     end
     local r = get_num("vcos_scan_radius", 14)
     CFG.scan_radius = if r >= 6 and r <= 30 then r else 14.0
+    local sc = get_num("vcos_ui_scale", 100)
+    CFG.ui_scale = if sc >= 70 and sc <= 145 then sc else 100
     pcall(vise.storage.set, "vcos_live_phone_state", STATE.last_phone_state)
+end
+
+-- Live IPC listener from FruitBowl's vcOS panel (bypasses per-script storage isolation).
+if type(vise.events) == "table" and type(vise.events.on) == "function" then
+    pcall(vise.events.on, "vcos_cfg", function(payload: any)
+        if type(payload) ~= "table" then return end
+        if type(payload.filter) == "number" then
+            CFG.scan_filter = payload.filter
+            if payload.filter == 1 then
+                CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = true, false, false
+            elseif payload.filter == 2 then
+                CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = false, true, false
+            else
+                CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = true, true, false
+            end
+            pcall(vise.storage.set, "vcos_scan_filter", payload.filter)
+        end
+        if type(payload.radius) == "number" and payload.radius >= 6 and payload.radius <= 30 then
+            CFG.scan_radius = payload.radius
+            pcall(vise.storage.set, "vcos_scan_radius", payload.radius)
+        end
+        if type(payload.ui_scale) == "number" and payload.ui_scale >= 70 and payload.ui_scale <= 145 then
+            CFG.ui_scale = payload.ui_scale
+            pcall(vise.storage.set, "vcos_ui_scale", payload.ui_scale)
+        end
+        if type(vise.log) == "function" then
+            vise.log(string.format("[vcOS] live cfg updated: filter=%d peds=%s veh=%s rad=%.0fm scale=%d%%",
+                CFG.scan_filter, tostring(CFG.hack_peds), tostring(CFG.hack_veh), CFG.scan_radius, math.floor(CFG.ui_scale or 100)))
+        end
+    end)
 end
 
 local function project(x: number, y: number, z: number): (boolean, number, number)
@@ -1752,7 +1787,10 @@ local function handle_actions(_step: number, me: string)
             log(string.format("hack: shock_phone ped=%s", t.display_name))
             toast("Shock Phone!")
         elseif pad_just_pressed("X") or key_just_pressed("E") then
-            if ped_is_crypto(t.handle) then
+            if STATE.clock < (STATE.skim_cd_until or 0.0) then
+                local rem = math.ceil((STATE.skim_cd_until or 0.0) - STATE.clock)
+                toast(string.format("Skim cooldown: %ds", rem))
+            elseif ped_is_crypto(t.handle) then
                 if STATE.crypto_drain == nil or STATE.crypto_drain.handle ~= t.handle then
                     local reward = 600 + (hash_str(t.handle .. ":amt") % 1900)
                     STATE.crypto_drain = {
@@ -1762,6 +1800,7 @@ local function handle_actions(_step: number, me: string)
                         duration = 6.0,
                         reward = reward,
                     }
+                    STATE.skim_cd_until = STATE.clock + 10.0
                     play_sfx("generic.mp3")
                     log(string.format("hack: crypto_start ped=%s reward=$%d", t.display_name, reward))
                 end
@@ -1775,6 +1814,7 @@ local function handle_actions(_step: number, me: string)
                     added = ok
                 end
                 if added then
+                    STATE.skim_cd_until = STATE.clock + 10.0
                     -- Single clean top-right +$XX popup only (no duplicate toast)
                     play_sfx("generic.mp3")
                     show_cash_popup(amt)
@@ -1782,6 +1822,12 @@ local function handle_actions(_step: number, me: string)
                 end
             end
         elseif pad_just_pressed("Y") or key_just_pressed("Q") then
+            if STATE.clock < (STATE.panic_cd_until or 0.0) then
+                local rem = math.ceil((STATE.panic_cd_until or 0.0) - STATE.clock)
+                toast(string.format("Panic cooldown: %ds", rem))
+                return
+            end
+            STATE.panic_cd_until = STATE.clock + 10.0
             -- Panic / Flee: clear scenario/phone task, drop weapon/phone, scream, and sprint away
             if has_native("PED::IS_PED_RUNNING_MOBILE_PHONE_TASK") and has_native("MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED") then
                 local okp, on_phone = pcall(vise.native.call, "PED::IS_PED_RUNNING_MOBILE_PHONE_TASK", "h->b", t.handle)
@@ -2065,6 +2111,7 @@ local function emit_hud_payload(is_active: boolean)
             crypto_pct_s,
             ring_s,
             in_game_s,
+            tostring(math.floor(CFG.ui_scale or 100)),
         }
     else
         fields = {
@@ -2085,6 +2132,7 @@ local function emit_hud_payload(is_active: boolean)
             crypto_pct_s,
             ring_s,
             in_game_s,
+            tostring(math.floor(CFG.ui_scale or 100)),
         }
     end
     pcall(vise.events.emit, "vcos:hud", table.concat(fields, "~"))
@@ -2177,12 +2225,15 @@ vise.on_tick(function(dt: number)
         return
     end
 
-    if key_just_pressed("F8") then
-        STATE.debug_on = not STATE.debug_on
-    end
-    if key_just_pressed("F9") then
-        STATE.manual_override = not STATE.manual_override
-        toast(if STATE.manual_override then "vcOS Manual Test: ON" else "vcOS Manual Test: OFF")
+    -- F8/F9 hotkeys disabled by default so they never hijack Vodka's FPS hotkey.
+    if STATE.hotkeys_enabled then
+        if key_just_pressed("F8") then
+            STATE.debug_on = not STATE.debug_on
+        end
+        if key_just_pressed("F9") then
+            STATE.manual_override = not STATE.manual_override
+            toast(if STATE.manual_override then "vcOS Manual Test: ON" else "vcOS Manual Test: OFF")
+        end
     end
 
     if pad_is_down("DPAD_UP") then

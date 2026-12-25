@@ -155,6 +155,7 @@ struct HudState {
     cash_popup: String,
     peers: Vec<(f32, f32, char)>,
     crypto_pct: u8,
+    ui_scale: u8,
     crypto_ring: Vec<(f32, f32)>,
     in_game: bool,
     profile_category: String,
@@ -189,6 +190,7 @@ static HUD_STATE: Mutex<HudState> = Mutex::new(HudState {
     cash_popup: String::new(),
     peers: Vec::new(),
     crypto_pct: 0,
+    ui_scale: 100,
     crypto_ring: Vec::new(),
     in_game: false,
     profile_category: String::new(),
@@ -387,6 +389,7 @@ fn parse_hud_payload(raw: &str, st: &mut HudState) -> bool {
         }
     }
     st.in_game = parts.get(26).map(|s| *s == "1").unwrap_or(true);
+    st.ui_scale = parts.get(27).and_then(|s| s.parse::<u8>().ok()).unwrap_or(100).clamp(70, 145);
     st.state_seq = st.state_seq.wrapping_add(1);
     st.updated_at = Some(Instant::now());
     true
@@ -565,27 +568,33 @@ fn draw_gamepad_badge(
     letter: &str,
     _bg_rgb: u32,
     label: &str,
+    scale: f32,
 ) -> i32 {
     unsafe {
+        let sc = scale.clamp(0.5, 3.75);
+        let d = (17.0 * sc).round() as i32;
+        let top_off = (2.0 * sc).round() as i32;
         let br = CreateSolidBrush(COLORREF(0x00F6F6F6)); // crisp GTA VI white circle
-        let pen = CreatePen(PS_SOLID, 2, COLORREF(0x00181818)); // soft dark stroke
+        let pen = CreatePen(PS_SOLID, (2.0 * sc).round().max(1.0) as i32, COLORREF(0x00181818)); // soft dark stroke
         let old_b = SelectObject(hdc, HGDIOBJ(br.0));
         let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
-        let _ = Ellipse(hdc, x, y + 2, x + 17, y + 19);
+        let _ = Ellipse(hdc, x, y + top_off, x + d, y + top_off + d);
         SelectObject(hdc, old_b);
         SelectObject(hdc, old_p);
         let _ = DeleteObject(HGDIOBJ(br.0));
         let _ = DeleteObject(HGDIOBJ(pen.0));
 
         SetTextColor(hdc, COLORREF(0x00141414));
-        let mut r = RECT { left: x, top: y + 2, right: x + 17, bottom: y + 19 };
+        let mut r = RECT { left: x, top: y + top_off, right: x + d, bottom: y + top_off + d };
         let mut lbuf = wide(letter);
         let ln = lbuf.len().saturating_sub(1);
         DrawTextW(hdc, &mut lbuf[..ln], &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-        let lw = (label.len() as i32 * 7 + 14).max(40);
-        draw_text_stroked(hdc, x + 22, y, lw, 21, label, 0x00FFFFFF);
-        x + 22 + lw
+        let gap = (5.0 * sc).round() as i32;
+        let lw = ((label.len() as f32 * 8.0 + 18.0) * sc).round().max(48.0 * sc) as i32;
+        let lh = (21.0 * sc).round() as i32;
+        draw_text_stroked(hdc, x + d + gap, y, lw, lh, label, 0x00FFFFFF);
+        x + d + gap + lw
     }
 }
 
@@ -1000,8 +1009,11 @@ fn render_mode_indicator_slice(dib_bits: &mut [u32], w: i32, h: i32, st: &HudSta
     if dib_bits.len() < expected {
         return;
     }
-    let box_s = MODE_BOX_SIZE;
-    let dot_x = w - box_s - MODE_BOX_RIGHT_MARGIN;
+    let res_scale = (h as f32 / 1080.0).clamp(0.75, 2.5);
+    let scale = (st.ui_scale as f32 / 100.0).clamp(0.7, 1.5) * res_scale;
+    let box_s = (MODE_BOX_SIZE as f32 * scale).round().max(22.0) as i32;
+    let margin = (MODE_BOX_RIGHT_MARGIN as f32 * scale).round().max(10.0) as i32;
+    let dot_x = w - box_s - margin;
     let dot_y = h / 2 - box_s / 2;
     const SS: i32 = 4;
     let inv_samples = 1.0 / ((SS * SS) as f32);
@@ -1083,40 +1095,44 @@ unsafe fn render_profile_card(
     f_norm: windows::Win32::Graphics::Gdi::HFONT,
     st: &HudState,
 ) {
+    let res_scale = (h as f32 / 1080.0).clamp(0.75, 2.5);
+    let scale = (st.ui_scale as f32 / 100.0).clamp(0.7, 1.5) * res_scale;
+    let s = |v: f32| -> i32 { (v * scale).round() as i32 };
     // Compact card layout: for Vehicle Link, drop the top header row and put "VEHICLE LINK" in the white bar
     let is_veh_compact = st.profile_category == "Vehicle" || st.name == "VEHICLE LINK";
-    let hdr_h = if is_veh_compact { 0 } else { 28 };
-    let fact_h = if is_veh_compact { 30 } else { 38 };
-    let foot_h = if is_veh_compact { 26 } else { card_h - hdr_h - fact_h };
+    let hdr_h = if is_veh_compact { 0 } else { s(28.0) };
+    let fact_h = if is_veh_compact { s(30.0) } else { s(38.0) };
+    let foot_h = if is_veh_compact { s(26.0) } else { (card_h - hdr_h - fact_h).max(s(34.0)) };
     let draw_h = hdr_h + fact_h + foot_h;
     let is_ped = st.profile_category != "Vehicle" && st.profile_category != "ATM";
     let has_icon = is_ped && !st.target_id.is_empty();
-    let icon_sz = if has_icon { 30 } else { 0 };
-    let fact_text_x = cx + if has_icon { 48 } else { 10 };
-    let fact_text_w = card_w - if has_icon { 56 } else { 16 };
-    let foot_text_x = cx + 10;
-    let foot_text_w = card_w - 16;
+    let icon_sz = if has_icon { s(30.0) } else { 0 };
+    let fact_text_x = cx + if has_icon { s(48.0) } else { s(10.0) };
+    let fact_text_w = card_w - if has_icon { s(56.0) } else { s(16.0) };
+    let foot_text_x = cx + s(10.0);
+    let foot_text_w = card_w - s(16.0);
 
-    fill_rect_rgb(mem_dc, cx, cy, 3, draw_h, CARD_ACCENT_COLOR);
+    let bar_w = s(3.0).max(2);
+    fill_rect_rgb(mem_dc, cx, cy, bar_w, draw_h, CARD_ACCENT_COLOR);
     if hdr_h > 0 {
-        fill_rect_rgb(mem_dc, cx + 3, cy, card_w - 3, hdr_h, CARD_HEADER_COLOR);
+        fill_rect_rgb(mem_dc, cx + bar_w, cy, card_w - bar_w, hdr_h, CARD_HEADER_COLOR);
     }
-    fill_rect_rgb(mem_dc, cx + 3, cy + hdr_h, card_w - 3, fact_h, CARD_FACT_BG_COLOR);
-    fill_rect_rgb(mem_dc, cx + 3, cy + hdr_h + fact_h, card_w - 3, foot_h, CARD_BODY_COLOR);
+    fill_rect_rgb(mem_dc, cx + bar_w, cy + hdr_h, card_w - bar_w, fact_h, CARD_FACT_BG_COLOR);
+    fill_rect_rgb(mem_dc, cx + bar_w, cy + hdr_h + fact_h, card_w - bar_w, foot_h, CARD_BODY_COLOR);
 
     let _ = GdiFlush();
-    fix_alpha_rect(dib_bits, w, h, cx, cy, 3, draw_h, 255);
+    fix_alpha_rect(dib_bits, w, h, cx, cy, bar_w, draw_h, 255);
     if hdr_h > 0 {
-        fix_alpha_rect(dib_bits, w, h, cx + 3, cy, card_w - 3, hdr_h, CARD_HEADER_ALPHA);
+        fix_alpha_rect(dib_bits, w, h, cx + bar_w, cy, card_w - bar_w, hdr_h, CARD_HEADER_ALPHA);
     }
-    fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h, card_w - 3, fact_h, CARD_FACT_BG_ALPHA);
-    fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h + fact_h, card_w - 3, foot_h, CARD_BODY_ALPHA);
+    fix_alpha_rect(dib_bits, w, h, cx + bar_w, cy + hdr_h, card_w - bar_w, fact_h, CARD_FACT_BG_ALPHA);
+    fix_alpha_rect(dib_bits, w, h, cx + bar_w, cy + hdr_h + fact_h, card_w - bar_w, foot_h, CARD_BODY_ALPHA);
 
     // Stylized 4x supersampled SDF emotion icon inside the white update (`fact`) row ONLY
     if has_icon && !dib_bits.is_null() && w > 0 && h > 0 {
         if let Some(len) = (w as usize).checked_mul(h as usize) {
             let seed: u64 = st.target_id.parse().unwrap_or(1);
-            let ix = cx + 10;
+            let ix = cx + s(10.0);
             let iy = cy + hdr_h + (fact_h - icon_sz) / 2;
             let slice = std::slice::from_raw_parts_mut(dib_bits, len);
             draw_emotion_icon_dib(slice, w, h, ix, iy, icon_sz, seed);
@@ -1125,33 +1141,34 @@ unsafe fn render_profile_card(
 
     // Thin Crypto Drain progress bar along bottom edge of header + percentage label
     if st.crypto_pct > 0 && hdr_h > 0 {
-        let bw = ((card_w - 3) * st.crypto_pct as i32 / 100).max(4);
-        fill_rect_rgb(mem_dc, cx + 3, cy + hdr_h - 3, bw, 3, 0x00F5D826);
+        let bw = ((card_w - bar_w) * st.crypto_pct as i32 / 100).max(4);
+        let prog_h = s(3.0).max(2);
+        fill_rect_rgb(mem_dc, cx + bar_w, cy + hdr_h - prog_h, bw, prog_h, 0x00F5D826);
         let _ = GdiFlush();
-        fix_alpha_rect(dib_bits, w, h, cx + 3, cy + hdr_h - 3, bw, 3, 255);
+        fix_alpha_rect(dib_bits, w, h, cx + bar_w, cy + hdr_h - prog_h, bw, prog_h, 255);
         SelectObject(mem_dc, HGDIOBJ(f_norm.0));
         let pct_lbl = format!("Skimming cash {}%", st.crypto_pct);
-        draw_text_line(mem_dc, cx + 11, cy + hdr_h + 1, card_w - 22, 16, &pct_lbl, 0x00B8860B);
+        draw_text_line(mem_dc, cx + s(11.0), cy + hdr_h + 1, card_w - s(22.0), s(16.0), &pct_lbl, 0x00B8860B);
     }
 
     // Line 1: Crisp white Name on dark header (omitted on compact Vehicle Link card)
     if hdr_h > 0 {
         SelectObject(mem_dc, HGDIOBJ(f_title.0));
-        draw_text_line(mem_dc, cx + 11, cy + 2, card_w - 18, 24, &st.name, CARD_NAME_TEXT_COLOR);
+        draw_text_line(mem_dc, cx + s(11.0), cy + s(2.0), card_w - s(18.0), hdr_h - s(4.0), &st.name, CARD_NAME_TEXT_COLOR);
     }
 
     // Line 2: Crisp dark bold Recent Update (or "VEHICLE LINK" for compact vehicles) on WD1 white bar
     SelectObject(mem_dc, HGDIOBJ(f_bold.0));
     let bar_txt = if is_veh_compact { "VEHICLE LINK" } else { st.fact.as_str() };
-    draw_wrapped_centered(mem_dc, fact_text_x, cy + hdr_h + 2, fact_text_w, fact_h - 4, bar_txt, CARD_FACT_TEXT_COLOR);
+    draw_wrapped_centered(mem_dc, fact_text_x, cy + hdr_h + s(2.0), fact_text_w, fact_h - s(4.0), bar_txt, CARD_FACT_TEXT_COLOR);
 
     // Line 3 & 4: Occupation/Distance & Age (horizontal text prompts removed from Vehicle Link!)
     SelectObject(mem_dc, HGDIOBJ(f_norm.0));
     if is_veh_compact {
-        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 4, foot_text_w, 18, &st.job_line, 0x00EAEAEA);
+        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + s(4.0), foot_text_w, s(18.0), &st.job_line, 0x00EAEAEA);
     } else {
-        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 5, foot_text_w, 17, &st.job_line, 0x00EAEAEA);
-        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + 22, foot_text_w, 17, &st.age_line, 0x00D8C8B8);
+        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + s(4.0), foot_text_w, s(17.0), &st.job_line, 0x00EAEAEA);
+        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + s(21.0), foot_text_w, s(17.0), &st.age_line, 0x00D8C8B8);
     }
 
     let _ = GdiFlush();
@@ -1159,18 +1176,19 @@ unsafe fn render_profile_card(
 
     // Vertical actions listed OUTSIDE below the card with soft dark stroke + GTA VI button icons
     SelectObject(mem_dc, HGDIOBJ(f_bold.0));
-    let act_x = cx + 4;
-    let mut act_y = cy + draw_h + 6;
+    let act_x = cx + s(4.0);
+    let act_step = s(23.0).max(16);
+    let mut act_y = cy + draw_h + s(6.0);
     let rows = parse_prompt_rows(&st.prompts, st.crypto_pct);
     for (btn, lbl) in &rows {
-        if act_y + 22 < h - 8 {
-            let _ = draw_gamepad_badge(mem_dc, act_x, act_y, btn, 0, lbl);
-            act_y += 23;
+        if act_y + act_step < h - 8 {
+            let _ = draw_gamepad_badge(mem_dc, act_x, act_y, btn, 0, lbl, scale);
+            act_y += act_step;
         }
     }
     if !rows.is_empty() {
         let _ = GdiFlush();
-        fix_alpha_nonzero_rect(dib_bits, w, h, act_x - 2, cy + draw_h + 4, 210, rows.len() as i32 * 23 + 6);
+        fix_alpha_nonzero_rect(dib_bits, w, h, act_x - 2, cy + draw_h + s(4.0), s(230.0), rows.len() as i32 * act_step + s(8.0));
     }
 }
 
@@ -1202,11 +1220,12 @@ fn overlay_thread() {
         // Start hidden until player is loaded in-game and window is focused
         let _ = ShowWindow(hwnd, SW_HIDE);
 
-        // Modern condensed geometric font matching GTA VI / ViceHook UI
+        // Modern condensed geometric font matching GTA VI / ViceHook UI (dynamically rebuilt when ui_scale changes)
         let font_name = wide("Bahnschrift");
-        let f_title = CreateFontW(21, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
-        let f_bold = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
-        let f_norm = CreateFontW(14, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+        let mut cur_font_scale_pct: u32 = 100;
+        let mut f_title = CreateFontW(21, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+        let mut f_bold = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+        let mut f_norm = CreateFontW(14, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
 
         let start = Instant::now();
         let mut cur_w = 0i32;
@@ -1305,6 +1324,23 @@ fn overlay_thread() {
             std::ptr::write_bytes(dib_bits, 0, (w * h) as usize);
 
             let t_sec = start.elapsed().as_secs_f32();
+            let res_scale = (h as f32 / 1080.0).clamp(0.75, 2.5);
+            let ui_sc = (st.ui_scale as f32 / 100.0).clamp(0.7, 1.5) * res_scale;
+            let eff_scale_pct = (ui_sc * 100.0).round() as u32;
+            if eff_scale_pct != cur_font_scale_pct && eff_scale_pct >= 50 && eff_scale_pct <= 400 {
+                cur_font_scale_pct = eff_scale_pct;
+                vise_log_msg(&format!(
+                    "vcos-overlay: effective scale -> {}% (user={}%, win_h={})",
+                    cur_font_scale_pct, st.ui_scale, h
+                ));
+                let _ = DeleteObject(HGDIOBJ(f_title.0));
+                let _ = DeleteObject(HGDIOBJ(f_bold.0));
+                let _ = DeleteObject(HGDIOBJ(f_norm.0));
+                f_title = CreateFontW((21.0 * ui_sc).round() as i32, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+                f_bold = CreateFontW((15.0 * ui_sc).round() as i32, 0, 0, 0, FW_SEMIBOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+                f_norm = CreateFontW((14.0 * ui_sc).round() as i32, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(4), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
+            }
+            let sc_i = |v: f32| -> i32 { (v * ui_sc).round() as i32 };
             SetBkMode(mem_dc, TRANSPARENT);
 
             // Live Debug Bar (top-left, toggled via F8) so user always has 100% visibility into state & scans
@@ -1527,8 +1563,8 @@ fn overlay_thread() {
                     }
 
                     // Target diamond
-                    let d = if st.lt_locked { 11 } else { 9 };
-                    let pen = CreatePen(PS_SOLID, 2, COLORREF(0x00FFFFFF));
+                    let d = sc_i(if st.lt_locked { 11.0 } else { 9.0 }).max(6);
+                    let pen = CreatePen(PS_SOLID, sc_i(2.0).max(1), COLORREF(0x00FFFFFF));
                     let old_pen = SelectObject(mem_dc, HGDIOBJ(pen.0));
                     let _ = MoveToEx(mem_dc, tx, ty - d, None);
                     let _ = LineTo(mem_dc, tx + d, ty);
@@ -1542,31 +1578,32 @@ fn overlay_thread() {
 
                     if st.prompts.starts_with("RC_BANNER:") {
                         // Top-middle static RC Drive card: "Remote control active" + centered [B] Disconnect underneath
-                        let bw = 228;
-                        let bh = 32;
+                        let bw = sc_i(228.0);
+                        let bh = sc_i(32.0);
                         let bx = (w - bw) / 2;
                         let by = 24;
-                        fill_rect_rgb(mem_dc, bx, by, 3, bh, CARD_ACCENT_COLOR);
-                        fill_rect_rgb(mem_dc, bx + 3, by, bw - 3, bh, CARD_HEADER_COLOR);
+                        let bar_w = sc_i(3.0).max(2);
+                        fill_rect_rgb(mem_dc, bx, by, bar_w, bh, CARD_ACCENT_COLOR);
+                        fill_rect_rgb(mem_dc, bx + bar_w, by, bw - bar_w, bh, CARD_HEADER_COLOR);
                         let _ = GdiFlush();
-                        fix_alpha_rect(dib_bits, w, h, bx, by, 3, bh, 255);
-                        fix_alpha_rect(dib_bits, w, h, bx + 3, by, bw - 3, bh, 232);
+                        fix_alpha_rect(dib_bits, w, h, bx, by, bar_w, bh, 255);
+                        fix_alpha_rect(dib_bits, w, h, bx + bar_w, by, bw - bar_w, bh, 232);
                         SelectObject(mem_dc, HGDIOBJ(f_bold.0));
-                        draw_text_line(mem_dc, bx + 16, by, bw - 24, bh, "Remote control active", 0x00FFFFFF);
+                        draw_text_line(mem_dc, bx + sc_i(16.0), by, bw - sc_i(24.0), bh, "Remote control active", 0x00FFFFFF);
                         let _ = GdiFlush();
                         fix_alpha_nonzero_rect(dib_bits, w, h, bx, by, bw, bh);
 
                         // Centered [B] Disconnect prompt cleanly underneath the card
-                        let px = (w - 102) / 2;
-                        let py = by + bh + 7;
-                        let _ = draw_gamepad_badge(mem_dc, px, py, "B", 0, "Disconnect");
+                        let px = (w - sc_i(102.0)) / 2;
+                        let py = by + bh + sc_i(7.0);
+                        let _ = draw_gamepad_badge(mem_dc, px, py, "B", 0, "Disconnect", ui_sc);
                         let _ = GdiFlush();
-                        fix_alpha_nonzero_rect(dib_bits, w, h, px - 2, py - 2, 132, 26);
+                        fix_alpha_nonzero_rect(dib_bits, w, h, px - 2, py - 2, sc_i(140.0), sc_i(28.0));
                     } else {
                         // Crisp straight rectangular Watch Dogs 1 Profiler Card placed away from the player
-                        let card_w = 270;
-                        let card_h = 104;
-                        let gap = 34;
+                        let card_w = sc_i(270.0);
+                        let card_h = sc_i(104.0);
+                        let gap = sc_i(34.0);
                         let player_sx = if st.phone_valid { (st.phone_sx * w as f32) as i32 } else { w / 2 };
                         let place_right = if tx >= player_sx {
                             tx + gap + card_w <= w - 36

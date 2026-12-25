@@ -426,6 +426,8 @@ local function sync_config_from_storage()
     end
     local r = get_num("vcos_scan_radius", 14)
     CFG.scan_radius = if r >= 6 and r <= 30 then r else 14.0
+    local sc = get_num("vcos_ui_scale", 100)
+    CFG.ui_scale = if sc >= 70 and sc <= 145 then sc else 100
     pcall(vise.storage.set, "vcos_live_phone_state", STATE.last_phone_state)
 end
 
@@ -448,9 +450,13 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
             CFG.scan_radius = payload.radius
             pcall(vise.storage.set, "vcos_scan_radius", payload.radius)
         end
+        if type(payload.ui_scale) == "number" and payload.ui_scale >= 70 and payload.ui_scale <= 145 then
+            CFG.ui_scale = payload.ui_scale
+            pcall(vise.storage.set, "vcos_ui_scale", payload.ui_scale)
+        end
         if type(vise.log) == "function" then
-            vise.log(string.format("[vcOS] live cfg updated: filter=%d peds=%s veh=%s rad=%.0fm",
-                CFG.scan_filter, tostring(CFG.hack_peds), tostring(CFG.hack_veh), CFG.scan_radius))
+            vise.log(string.format("[vcOS] live cfg updated: filter=%d peds=%s veh=%s rad=%.0fm scale=%d%%",
+                CFG.scan_filter, tostring(CFG.hack_peds), tostring(CFG.hack_veh), CFG.scan_radius, math.floor(CFG.ui_scale or 100)))
         end
     end)
 end
@@ -2105,6 +2111,7 @@ local function emit_hud_payload(is_active: boolean)
             crypto_pct_s,
             ring_s,
             in_game_s,
+            tostring(math.floor(CFG.ui_scale or 100)),
         }
     else
         fields = {
@@ -2125,6 +2132,7 @@ local function emit_hud_payload(is_active: boolean)
             crypto_pct_s,
             ring_s,
             in_game_s,
+            tostring(math.floor(CFG.ui_scale or 100)),
         }
     end
     pcall(vise.events.emit, "vcos:hud", table.concat(fields, "~"))
