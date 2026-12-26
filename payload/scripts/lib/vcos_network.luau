@@ -8,6 +8,8 @@ Network.__index = Network
 
 local WALLET, LIMIT = 0x96F2DE61, 1000000
 local CORE = 0xC27BFEA1
+local CLAIM_SECONDS, CLAIM_RADIUS, TRACK_RADIUS = 2, 0.18, 6
+local PICKUP_DELAY = 0.75
 local SKILLS = {
     { name = "Buffer", detail = "+3s to beat a terminal trace" },
     { name = "Overflow", detail = "25% more cash per bundle", parent = 1 },
@@ -109,8 +111,8 @@ function Network.new(api)
             self.points -= 1
         end
     end
-    if vise.events and vise.events.on then
-        vise.events.on("vcos:renderer", function()
+    if api.subscribe then
+        api.subscribe("vcos:renderer", function()
             self.overlayUntil = self.clock + 2
         end)
     end
@@ -391,7 +393,7 @@ end
 function Network:release(d)
     if d.handle and self:matches(d.handle, d.model) then
         local p = self:pos(d.handle)
-        if p and distance(p, d.origin) < 6 then
+        if p and distance(p, d.origin) < TRACK_RADIUS then
             self:call("OBJECT::DELETE_OBJECT", "buf->", buffer.fromstring(d.handle))
         end
     end
@@ -412,6 +414,9 @@ function Network:dispense(job, player)
     self.api.sfx("atm.mp3")
     self:burstTick()
     local total = math.floor(job.reward * (if self.skills[2] then 1.25 else 1))
+    -- Session-only receipt. Count independently confirmed inventory changes,
+    -- never the requested reward or the player's absolute wallet balance.
+    self.receipt = { total = total, paid = 0, matched = 0, uncertain = 0, expires = self.clock + 35 }
     for i = 1, 3 do
         local side = (i - 2) * 0.86
         local p = position(t.x + dx * 0.72 - dy * side, t.y + dy * 0.72 + dx * side, t.z + 0.63)
@@ -423,8 +428,9 @@ function Network:dispense(job, player)
             me = job.me,
             id = job.id,
             born = self.clock,
+            collectAt = self.clock + PICKUP_DELAY,
             xp = if job.board then 100 else 65,
-            expires = self.clock + 35,
+            expires = self.receipt.expires,
             amount = math.floor(total / 3) + (if i == 2 then total % 3 else 0),
             vx = dx * 1.1 - dy * side,
             vy = dy * 1.1 + dx * side,
@@ -445,29 +451,34 @@ function Network:dispense(job, player)
 end
 
 function Network:updateDrop(d)
+    -- Check the deadline before searching. A frame that straddles the
+    -- deadline must not claim an unrelated prop which just appeared.
+    if d.pending and self.clock - d.born > CLAIM_SECONDS then
+        d.pending = false
+    end
     if d.pending then
-        local h = self:nearest(d.origin, d.model, 0.18, true) or self:nearest(d.origin, d.model, 0.18, false)
+        local h = self:nearest(d.origin, d.model, CLAIM_RADIUS, true)
+            or self:nearest(d.origin, d.model, CLAIM_RADIUS, false)
         if h then
             local p = self:pos(h)
-            if p and distance(p, d.origin) < 0.18 then
+            if p and distance(p, d.origin) < CLAIM_RADIUS then
                 d.handle, d.pending = h, false
+                -- Streaming can take longer than the pickup delay. A player
+                -- standing at the ATM should still get to see the prop move.
+                d.collectAt = self.clock + PICKUP_DELAY
+                self.receipt.matched += 1
                 self:call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, d.vx, d.vy, 1.4)
             end
         end
-        if self.clock - d.born > 2 then
-            d.pending = false
-        end
     end
     if d.handle then
-        if self:matches(d.handle, d.model) then
-            local p = self:pos(d.handle)
-            if p and distance(p, d.origin) < 6 then
-                d.at = p
-            else
-                d.handle = nil
-            end
+        local p = self:matches(d.handle, d.model) and self:pos(d.handle)
+        if p and distance(p, d.origin) < TRACK_RADIUS then
+            d.at = p
         else
-            d.handle = nil
+            -- Only the original marker is still trustworthy. Never pay at a
+            -- recycled handle's last position or delete a replacement prop.
+            d.handle, d.at = nil, d.origin
         end
     end
     d.visible, d.sx, d.sy = self.api.project(d.at.x, d.at.y, d.at.z + 0.25)
@@ -495,11 +506,12 @@ function Network:world(dt, me, player)
             if
                 not d.pending
                 and self.clock >= self.nextPickup
-                and self.clock - d.born > 0.75
+                and self.clock >= d.collectAt
                 and distance(d.at, player) < 1.85
             then
                 local paid, why, uncertain = self:credit(d.amount)
                 if paid > 0 then
+                    self.receipt.paid += paid
                     self:earn("atm" .. d.id, d.xp)
                     self:notice("+$" .. paid .. " collected   /   " .. (#self.drops - 1) .. " remaining")
                     self.nextPickup = self.clock + 0.22
@@ -508,6 +520,9 @@ function Network:world(dt, me, player)
                     self:notice(why)
                     -- Never issue another write for an ambiguous native reply.
                     remove = uncertain == true
+                    if remove then
+                        self.receipt.uncertain += 1
+                    end
                     self.nextPickup = self.clock + 1
                 end
             end
@@ -517,6 +532,8 @@ function Network:world(dt, me, player)
             table.remove(self.drops, i)
         end
     end
+    -- A request on the pickup tick must see the new count and confirmed sum.
+    self.ops:replyToPhone()
 end
 
 function Network:closeCamera()
@@ -543,18 +560,37 @@ function Network:closeCamera()
     self:call("CAMERA::DESTROY_CAM", "i32,b->", v.cam, false)
 end
 
+local function cameraPose(node, player)
+    local dx, dy = player.x - node.x, player.y - node.y
+    local len = math.max(0.1, math.sqrt(dx * dx + dy * dy))
+    local pitch = math.clamp(math.atan2(player.z - node.z, len), -1.1, 0.25)
+    return node.x + dx / len * 0.38, node.y + dy / len * 0.38, node.z - 0.18, pitch, math.atan2(-dx, dy)
+end
+
+function Network:cameraPosition(node)
+    if node and self:matches(node.handle, node.model) then
+        local p = self:pos(node.handle)
+        if p and distance(node, p) <= 0.5 then
+            return p
+        end
+    end
+    return nil
+end
+
 function Network:connect(h, player, me)
+    if self.view then
+        return
+    end
     local node = self.nodes[h]
-    if not node or not self:matches(h, node.model) then
+    local p = self:cameraPosition(node)
+    if not p then
         self:notice("Camera offline")
         return
     end
-    if not self.view then
-        local ok, gameplay = self:call("CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
-        if not ok or gameplay ~= true then
-            self:notice("Another camera is active")
-            return
-        end
+    local known, gameplay = self:call("CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
+    if not known or gameplay ~= true then
+        self:notice("Another camera is active")
+        return
     end
     for _, name in ipairs({
         "CREATE_CAMERA_WITH_PARAMS",
@@ -570,17 +606,14 @@ function Network:connect(h, player, me)
             return
         end
     end
-    local dx, dy = player.x - node.x, player.y - node.y
-    local len = math.max(0.1, math.sqrt(dx * dx + dy * dy))
-    local yaw, pitch = math.atan2(-dx, dy), math.clamp(math.atan2(player.z - node.z, len), -1.1, 0.25)
-    self:closeCamera()
+    local x, y, z, pitch, yaw = cameraPose(p, player)
     local ok, cam = self:call(
         "CAMERA::CREATE_CAMERA_WITH_PARAMS",
         "u32,v3,v3,f32,b,i32->i32",
         vise.joaat("DEFAULT_SCRIPTED_CAMERA"),
-        node.x + dx / len * 0.38,
-        node.y + dy / len * 0.38,
-        node.z - 0.18,
+        x,
+        y,
+        z,
         pitch,
         0,
         yaw,
@@ -604,6 +637,59 @@ function Network:connect(h, player, me)
         self:closeCamera()
         self:notice("Feed unavailable")
     end
+end
+
+-- Relay moves the one camera that we already own. Keep its zoom and the
+-- original session deadline, even when the source leaves the discovery cache.
+function Network:relay(player, radius)
+    local v = self.view
+    if not v or not v.live then
+        return
+    end
+    if not self.api.has("CAMERA::SET_CAM_COORD") then
+        self:notice("Relay unavailable")
+        return
+    end
+    local targets = { v.node.handle }
+    for h, node in pairs(self.nodes) do
+        if h ~= v.node.handle and distance(node, player) <= radius then
+            table.insert(targets, h)
+        end
+    end
+    table.sort(targets)
+    local index = table.find(targets, v.node.handle)
+    for offset = 1, #targets - 1 do
+        local h = targets[(index - 1 + offset) % #targets + 1]
+        local node = self.nodes[h]
+        local p = self:cameraPosition(node)
+        if not p or distance(player, p) > radius then
+            continue
+        end
+        local ok, owned = self:call("CAMERA::IS_CAM_RENDERING", "i32->b", v.cam)
+        if not ok or not owned then
+            self:closeCamera()
+            self:notice("Camera disconnected")
+            return
+        end
+        local x, y, z, pitch, yaw = cameraPose(p, player)
+        if not self:call("CAMERA::SET_CAM_ROT", "i32,v3,i32,b->", v.cam, pitch, 0, yaw, 2, true) then
+            self:notice("Relay unavailable")
+            return
+        end
+        if not self:call("CAMERA::SET_CAM_COORD", "i32,v3,b->", v.cam, x, y, z, false) then
+            self:call("CAMERA::SET_CAM_ROT", "i32,v3,i32,b->", v.cam, v.pitch, 0, v.yaw, 2, true)
+            self:notice("Relay unavailable")
+            return
+        end
+        v.node, v.pitch, v.yaw = node, pitch, yaw
+        self.ops.focus = nil
+        if self.api.feedChanged then
+            self.api.feedChanged()
+        end
+        self:earn("cam" .. site(node), 35)
+        return
+    end
+    self:notice("No other camera in range")
 end
 
 function Network:cameraTick(dt, player, me, radius, target)
@@ -634,19 +720,7 @@ function Network:cameraTick(dt, player, me, radius, target)
         return
     end
     if a.pressed("Y", "Q") and self.skills[4] then
-        local targets = {}
-        for h, node in pairs(self.nodes) do
-            if distance(node, player) <= radius then
-                table.insert(targets, h)
-            end
-        end
-        table.sort(targets)
-        local i = table.find(targets, v.node.handle)
-        if i and #targets > 1 then
-            self:connect(targets[i % #targets + 1], player, me)
-        else
-            self:notice("No other camera in range")
-        end
+        self:relay(player, radius)
         return
     end
     if a.pressed("X", "E") then
@@ -686,6 +760,7 @@ function Network:reset()
     end
     table.clear(self.drops)
     table.clear(self.nodes)
+    self.receipt = nil
     self.statusUntil = 0
 end
 

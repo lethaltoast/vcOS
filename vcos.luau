@@ -759,6 +759,7 @@ local function skim_reward(handle: string): number
 end
 
 local street = Network.new({
+    subscribe = vise.events and vise.events.on,
     hash = mm3_upper, seed = hash_str, error = note_native_err, exists = entity_exists,
     project = project, crypto = ped_is_crypto, skim = skim_reward, log = log, has = has_native,
     sfx = play_sfx, cash = show_cash_popup, cashModels = CASH_PROP_MODELS,

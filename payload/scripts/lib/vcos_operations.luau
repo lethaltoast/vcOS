@@ -28,8 +28,8 @@ function Operations.new(network, completed)
     }, Operations)
     -- A phone can ask for a progress snapshot. It can never direct a payout,
     -- select a character, or acquire control of the camera through this event.
-    if vise.events and vise.events.on then
-        vise.events.on("vcos:query", function(data)
+    if network.api.subscribe then
+        network.api.subscribe("vcos:query", function(data)
             if
                 type(data) == "table"
                 and data.version == 1
@@ -54,7 +54,7 @@ function Operations:replyToPhone()
         local job = self.job
         local state = if job then (if job.escape then 2 else 1) else 0
         local remaining = if job then math.max(0, math.ceil(job.deadline - n.clock)) else 0
-        pcall(vise.events.emit, "vcos:status", {
+        local status = {
             version = 1,
             request = request,
             xp = n.xp,
@@ -64,7 +64,14 @@ function Operations:replyToPhone()
             seconds = remaining,
             bundles = #n.drops,
             portrait = if n.portraits then 1 else 0,
-        })
+        }
+        local r = n.receipt
+        if r then
+            status.atmTotal, status.atmPaid = r.total, r.paid
+            status.atmMatched, status.atmUncertain = r.matched, r.uncertain
+            status.atmSeconds = if #n.drops > 0 then math.max(0, math.ceil(r.expires - n.clock)) else 0
+        end
+        pcall(vise.events.emit, "vcos:status", status)
     end
 end
 
@@ -412,10 +419,10 @@ function Operations:tick(me, player)
         self:stopAlarm()
     end
     self:track(me, player)
-    self:replyToPhone()
 end
 
 function Operations:cleanup()
+    self.reply = nil
     self.focus = nil
     self:finish()
     self:stopAlarm()

@@ -4,10 +4,10 @@
 
 # vcOS • Street network for GTA VI
 
-The **1.1.0 second preview** brings device targeting to the WAiNK scanner on **GTA VI 1.0.2.1** with **VISE 0.9.10**. Hold **D-pad Up** on foot, or hold **Ctrl + Up** for keyboard access. Scan the street, pick a target and follow the prompts.
+The **1.1.0 third preview** brings device targeting to the WAiNK scanner on **GTA VI 1.0.2.1** with **VISE 0.9.10**. Hold **D-pad Up** on foot, or hold **Ctrl + Up** for keyboard access. Scan the street, pick a target and follow the prompts.
 
-- **ATMs** offer a quick three-input trace or a timed Switchboard puzzle for double the cash. A successful link requests sparks and three physical drops. Walk to the marked cash bundles for a real in-game wallet credit.
-- **CCTV** gives you a temporary live camera with pan, zoom and read-only pedestrian profiles. Unlock Relay to change feeds. Tag a pedestrian to begin **Shadow**, then tail them on foot and escape for an in-game payout.
+- **ATMs** offer a quick three-input trace or a timed Switchboard puzzle for double the cash. A successful link requests sparks and three physical drops. Walk to each marker for in-game wallet credit. FruitBowl Play can show a receipt for the latest payout.
+- **CCTV** gives you a temporary live camera with pan, zoom and read-only pedestrian profiles. Unlock Relay to switch feeds while keeping your zoom and the original time limit. Tag a pedestrian to begin **Shadow**, then tail them on foot and escape for an in-game payout.
 - **Focus** reads live pedestrian activity while you hold LT or Tab. **Decoy** sets off a nearby car alarm for six seconds.
 - **Skills** opens with **RB** or **K**. Spend earned points across ATM, camera and Shadow branches. A separate opt-in setting enables a live head crop in the Windows overlay.
 
