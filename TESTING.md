@@ -9,7 +9,7 @@ Use the Windows x64 Runner Bundle and Developer SDK from [VISE 0.9.10](https://g
 .\tests\install.tests.ps1
 ```
 
-The first script checks the two entry files are identical. It runs the deployed Luau entry and network module with the runner's real plugin, libraries and 1.0.2.1 profile. The offline host simulates native responses and input. These tests check selection, cooldowns, money, cleanup, persistence, camera ownership, portrait requests, hot reload and keyboard controls. Keep both `vcos.luau` files in sync when editing.
+The first script checks the two entry files are identical. It runs the deployed Luau entry and network module with the runner's real plugin, libraries and 1.0.2.1 profile. The offline host simulates native responses and input. These tests check selection, cooldowns, money, cleanup, persistence, camera ownership, portrait requests, hot reload and keyboard controls. The keyboard completion test runs an entire ATM trace and picks up all three marker payments after the scanner closes. Keep both `vcos.luau` files in sync when editing.
 
 The second script uses isolated runners under the temporary directory. It covers preflight across multiple targets, source checkout resolution, previews, repeat installation, changed files, damaged backups and restoration. It prints the fixture directory for inspection. Pass `-Package` with an extracted vcOS folder to test a distribution instead.
 
