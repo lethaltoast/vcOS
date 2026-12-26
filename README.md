@@ -4,11 +4,12 @@
 
 # vcOS • Street network for GTA VI
 
-The **1.1.0 preview** brings device targeting to the WAiNK scanner on **GTA VI 1.0.2.1** with **VISE 0.9.10**. Hold **D-pad Up** on foot, or hold **Ctrl + Up** for keyboard access. Scan the street, pick a target and follow the prompts.
+The **1.1.0 second preview** brings device targeting to the WAiNK scanner on **GTA VI 1.0.2.1** with **VISE 0.9.10**. Hold **D-pad Up** on foot, or hold **Ctrl + Up** for keyboard access. Scan the street, pick a target and follow the prompts.
 
-- **ATMs** offer a timed three-input trace. Sparks mark a successful dispense. Walk to the marked cash bundles for a real in-game wallet credit.
-- **CCTV** gives you a temporary live camera with pan, zoom and read-only pedestrian profiles. Unlock Relay to change feeds.
-- **Skills** opens with **RB** or **K**. Spend earned points on the ATM or camera branch. A separate opt-in setting enables a live head crop in the Windows overlay.
+- **ATMs** offer a quick three-input trace or a timed Switchboard puzzle for double the cash. A successful link requests sparks and three physical drops. Walk to the marked cash bundles for a real in-game wallet credit.
+- **CCTV** gives you a temporary live camera with pan, zoom and read-only pedestrian profiles. Unlock Relay to change feeds. Tag a pedestrian to begin **Shadow**, then tail them on foot and escape for an in-game payout.
+- **Focus** reads live pedestrian activity while you hold LT or Tab. **Decoy** sets off a nearby car alarm for six seconds.
+- **Skills** opens with **RB** or **K**. Spend earned points across ATM, camera and Shadow branches. A separate opt-in setting enables a live head crop in the Windows overlay.
 
 See the [gameplay and rollback guide](GAMEPLAY.md) for timing, controls and limitations. [Verification instructions](TESTING.md) cover offline tests and the remaining live game checks. The existing showcase below illustrates the earlier pedestrian and vehicle features.
 
@@ -111,6 +112,11 @@ Use `-WhatIf` to preview writes. With no parameters, the installer offers a runn
 | Global | Hold `DPAD Up` | Hold `Ctrl + Up` | Open the scanner on foot |
 | Scanner | `RB` | `K` | Skills and portrait setting |
 | ATM | `A` | `Enter` | Start the trace, then match the three displayed signals |
+| ATM | `X` | `E` | Start Switchboard for double the base reward |
+| Ped on foot or in a feed | Hold `LT` | Hold `Tab` | Focus on activity, phone use, health and estimated take |
+| Live pedestrian profile in CCTV | `RB` | `K` | Start a Shadow tail |
+| Shadow, scanner open | `LS` | `T` | Cancel the job |
+| Vehicle | D-pad Right | `R` | Trigger Decoy |
 | CCTV | `A` | `Enter` | Connect to a nearby camera |
 | Live camera | Right stick, `X`, `Y` | Arrows, `E`, `Q` | Pan, zoom or change feeds with Relay |
 | Trace, camera or skills | `B` | `Backspace` | Cancel or disconnect |

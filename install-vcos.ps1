@@ -132,6 +132,8 @@ if ($targets.Count -eq 0) {
 $payload = Join-Path $PSScriptRoot 'payload'
 $files = [ordered]@{
     'plugins\vcos-overlay.asi' = 'plugins\vcos-overlay.asi'
+    'scripts\lib\vcos_operations.luau' = 'scripts\lib\vcos_operations.luau'
+    'scripts\lib\vcos_switchboard.luau' = 'scripts\lib\vcos_switchboard.luau'
     'scripts\lib\vcos_network.luau' = 'scripts\lib\vcos_network.luau'
     'scripts\vcos.luau' = 'scripts\vcos.luau'
 }
@@ -168,10 +170,23 @@ function Get-VcosFileHash([string]$File) {
     return 'absent'
 }
 
+# Stage and hash each file beside its destination before replacing it.
+# A failed copy must never truncate a working script, plugin, or backup.
 function Copy-VcosFile([string]$Source, [string]$Target, [string]$Expected) {
-    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Target)) | Out-Null
-    Copy-Item -LiteralPath $Source -Destination $Target -Force
-    if ((Get-VcosFileHash $Target) -ne $Expected) { throw "Copy verification failed at $Target." }
+    $parent = [IO.Path]::GetDirectoryName($Target)
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
+    $stage = Join-Path $parent ('.Vcos-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::Copy($Source, $stage, $false)
+        if ((Get-FileHash -LiteralPath $stage).Hash -ne $Expected) { throw "Copy verification failed at $Target." }
+        if ([IO.File]::Exists($Target)) {
+            [IO.File]::Replace($stage, $Target, [NullString]::Value)
+        } else {
+            [IO.File]::Move($stage, $Target)
+        }
+    } finally {
+        if ([IO.File]::Exists($stage)) { Remove-Item -LiteralPath $stage -Force }
+    }
 }
 
 $hashes = @{}
@@ -195,6 +210,9 @@ foreach ($target in $targets) {
         if (-not (Test-Path -LiteralPath (Join-Path $dir 'plugins\vise-luau.asi') -PathType Leaf)) {
             throw "Install VISE 0.9.10 with Luau in $dir first."
         }
+        if (-not (Test-Path -LiteralPath (Join-Path $dir 'scripts\lib\world_nav.luau') -PathType Leaf)) {
+            throw "Missing world_nav.luau in $dir. Install the standard VISE 0.9.10 script libraries."
+        }
         if (Test-Path -LiteralPath $manifest -PathType Leaf) {
             $version = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version
             if ([version]$version -lt [version]'0.9.10') { throw "VISE $version in $dir is too old. Install 0.9.10 first." }
@@ -204,7 +222,13 @@ foreach ($target in $targets) {
     $record = Join-Path $dir $recordFile
     $existing = Test-Path -LiteralPath $record -PathType Leaf
     $saved = [ordered]@{}
-    if ($existing) { $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json }
+    if ($existing) {
+        $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+        if ($null -eq $saved -or @($saved.PSObject.Properties.Name).Count -ne $files.Count -or
+            (Compare-Object -ReferenceObject @($files.Keys) -DifferenceObject @($saved.PSObject.Properties.Name))) {
+            throw "This backup belongs to a different vcOS package or is incomplete. Use the original package to uninstall it first."
+        }
+    }
     if ($Undo -and -not $existing) { throw "No saved vcOS install at $dir. Use the uninstaller for the installed version." }
     foreach ($key in $files.Keys) {
         Assert-VcosFile $dir $key
@@ -237,7 +261,14 @@ foreach ($plan in $plans) {
                 Copy-VcosFile (Join-Path $dir $key) (Join-Path $dir "$backupDir\$key") $saved.$key
             }
         }
-        $saved | ConvertTo-Json | Set-Content -LiteralPath $plan.Record -Encoding UTF8
+        # Write the recovery record before deploying the first runtime file.
+        $stage = $plan.Record + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+        try {
+            $saved | ConvertTo-Json | Set-Content -LiteralPath $stage -Encoding UTF8
+            [IO.File]::Move($stage, $plan.Record)
+        } finally {
+            if ([IO.File]::Exists($stage)) { Remove-Item -LiteralPath $stage -Force }
+        }
     }
     foreach ($key in $files.Keys) {
         $dest = Join-Path $dir $key

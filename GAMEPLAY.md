@@ -1,8 +1,10 @@
-# vcOS 1.1.0 • Street network
+# vcOS 1.1.0 • Street network, preview 2
 
-This Windows test build targets GTA VI 1.0.2.1 with [VISE 0.9.10](https://github.com/letilav0/VISE/releases/tag/v0.9.10), including Luau, the standard scripts library, in-game HUD and event bus. The overlay is an x64 Windows plugin. The street features use existing VISE hooks and require no runner patches. FruitBowl Play is optional.
+This Windows test build targets GTA VI 1.0.2.1 with [VISE 0.9.10](https://github.com/letilav0/VISE/releases/tag/v0.9.10), including Luau, the standard scripts library with `world_nav.luau`, in-game HUD and event bus. The overlay is an x64 Windows plugin. The street features use existing VISE hooks and require no runner patches. FruitBowl Play is optional.
 
 ## Install
+
+If the previous preview is installed, close the game and use the original package’s `uninstall-vcos.ps1` first. The new installer checks the backup’s file list and stops if the package differs.
 
 Close the game. Back up an existing vcOS install and your save before testing. Extract the folder and run the installer from PowerShell. Substitute the folder containing the runner's plugins and scripts.
 
@@ -10,28 +12,55 @@ Close the game. Back up an existing vcOS install and your save before testing. E
 .\install-vcos.ps1 -TargetDirs 'D:\Games\Runner'
 ```
 
-Use `-WhatIf` to preview the operation. The installer copies the Luau entry, network module, Windows overlay, profile data and bundled effects. It records originals in `mods\vcOS-runtime-backup`. Restart the runner. Keep this package for rollback. With the game closed, run `.\uninstall-vcos.ps1 -VodkaDir 'D:\Games\Runner'`. The uninstaller restores replaced files and removes newly installed files. If you changed a managed file, save your edits elsewhere first. Settings and progression stay in VISE storage. The backup copies remain available in the backup folder.
+Use `-WhatIf` to preview the operation. The installer copies the Luau entry, network, operations and Switchboard modules, Windows overlay, profile data and bundled effects. It records originals in `mods\vcOS-runtime-backup`. Restart the runner. Keep this package for rollback. With the game closed, run `.\uninstall-vcos.ps1 -VodkaDir 'D:\Games\Runner'`. The uninstaller restores replaced files and removes newly installed files. If you changed a managed file, save your edits elsewhere first. Settings and progression stay in VISE storage. The backup copies remain available in the backup folder.
 
 ## Field guide
 
-On foot, hold D-pad Up for WAiNK or hold Ctrl + Up to open the scanner directly by keyboard. Use the All filter or select Devices in FruitBowl Play. Centre a nearby terminal or camera in view. Use F10 inside the scanner for standby. Backspace or B closes an active screen before stowing the scanner.
+On foot, hold D-pad Up for WAiNK or hold Ctrl + Up to open the scanner directly. With FruitBowl Play, choose All or Devices in the vcOS menu to find nearby cameras and terminals. F10 switches the scanner to standby and ends active actions. B or Backspace closes an active screen. Press it again to stow the scanner.
 
 | Target | Controller | Keyboard | Result |
 | --- | --- | --- | --- |
-| ATM | A | Enter | Start a six-second trace. Match the three symbols in order with A / X / Y or Enter / E / Q. |
-| CCTV | A | Enter | Link to the selected physical camera. Right stick or arrow keys pan. |
-| Live feed | X | E | Cycle zoom. Y or Q switches feeds with Relay. |
-| WAiNK | RB | K | Open Skills. Use Up / Down and A or Enter to spend a point or toggle live portraits. |
-| Modal screen | B | Backspace | Disconnect, cancel or return to scanning. Press again to stow. |
+| ATM | A | Enter | Start the six-second trace. Match three signals from left to right with A / X / Y or Enter / E / Q. |
+| ATM | X | E | Start a 32-second Switchboard puzzle for twice the base payout. |
+| Switchboard | D-pad, A, X | Arrows, Enter, E | Move the cursor, rotate clockwise or rotate anticlockwise. Connect the cyan input on the left to the amber exit. |
+| CCTV | A | Enter | Link to the selected camera. Right stick or arrows pan. |
+| Live feed | X or Y | E or Q | Cycle zoom or switch feeds with Relay. |
+| Pedestrian | Hold LT | Hold Tab | Acquire a Focus readout in the street or a live feed. |
+| Pedestrian in a live feed | RB | K | Tag them, exit the camera and start Shadow. |
+| Shadow, scanner open | Click left stick | T | Cancel the job. |
+| Vehicle | D-pad Right | R | Set off the selected vehicle's alarm with Decoy. |
+| Scanner | RB | K | Open Skills. Use Up / Down and A or Enter to buy an upgrade or toggle portraits. |
 
-**ATM cash.** A mistake or timeout locks that terminal for 20 seconds. A successful challenge requests three physical cash props plus an electric spark burst. Base payout is $750–$1,800. Approach the three marked drops within 35 seconds to collect. The marks also work if a prop cannot stream. VISE queues props without a returned handle. A very late or unconfirmed prop can remain after collection or reload. The script leaves uncertain objects alone. The wallet receives only confirmed credits, up to the shared $1,000,000 safety limit. Another payout at this location takes two minutes. Don't start a second ATM until you collect or leave the first drops to expire.
+### Collect the cash
 
-**CCTV.** The feed uses a temporary scripted camera at a scanned CCTV prop, facing the player initially. It only profiles local pedestrians. It does not give access to an existing surveillance recording or expand the game's streaming range. The feed yields to another active camera. It closes on range loss, stow, player switch, invalid camera or after 60 seconds. Avoid combining camera mods.
+A mistake or timeout locks a quick trace for 20 seconds. A Switchboard timeout locks both modes at that ATM for 45 seconds. Cancelling or losing the target ends the attempt without paying. The Switchboard lights up only the connected path. Unused tiles may face any direction.
 
-**Progression.** Get 65 XP for first collection, 35 for a live camera or a successful crypto drain, and 15 for a wallet skim. Repeat targets have a two-minute XP cooldown during the session. Each 100 XP unlocks one point up to four. Buffer adds three seconds, then Overflow adds 25% to bundles. Optics unlocks 4x zoom, then Relay enables camera hopping. Earned XP, purchases and the portrait preference persist in vcOS script storage across sessions.
+A win requests sparks and three physical bundles. The base total is $750–$1,800 for a quick trace or $1,500–$3,600 for Switchboard. Walk within 1.85 m of each marked drop within 35 seconds. You can stow the scanner. Another payout at the same spot takes two minutes. An outstanding set of drops blocks another ATM until you collect them or let them expire.
 
-**Live profiles.** Look for movement speed and wallet type. Portraits start off. Enable them under Skills to show a small live crop centred on the projected head. Only the foreground game client is read. Scenery or other game UI can obscure a face. The overlay does not store images. Exclusive fullscreen, protected surfaces and some GPU presentation paths may give a blank crop. Use windowed or borderless mode and leave the option off if necessary.
+The [VISE cash notes](https://github.com/letilav0/VISE/blob/v0.9.10/docs/re-deep/blips-and-cash-1.0.2.1.md) identify the three cash-pile models. A spawn request returns acceptance without an object handle. If streaming fails, you can still collect at the markers. A very late or unconfirmed prop can remain in the world. vcOS leaves uncertain objects alone. The script checks the wallet before and after credit and caps rewards at a $1,000,000 wallet balance.
+
+### Profile and follow
+
+**CCTV** places a temporary scripted camera at a scanned prop, initially facing the player. It profiles locally streamed pedestrians. It cannot access surveillance recordings. It yields to another active camera and closes on range loss, stow, player switch, invalid camera or after 60 seconds. Standard pedestrian hacks stay disabled inside a feed.
+
+**Focus** reveals live health, speed, activity, mobile use and the estimated cash or crypto amount after a 0.8-second hold. It refreshes up to four times a second. Health and activity come from the game. Biographical details and reward estimates come from the mod. Wallet limits or an interrupted drain can reduce the actual payment. Changing the target or feed starts a fresh readout.
+
+**Shadow** gives you 60 seconds. On foot, keep a tagged pedestrian 4–16 m away with clear line of sight for eight seconds, then move at least 25 m away. Follow the yellow map blip and distance marker. Breaking contact for more than 0.35 seconds resets accumulated progress and loses the clean bonus. After a three-second head start, staying inside 3 m for two seconds before the escape phase gets you spotted. Vehicles, large jumps, losing the target, death or moving beyond 65 m end the job. An ordinary success pays $525 and an uninterrupted one pays $650. After success, wait 25 seconds for another job and two minutes before repeating the same target.
+
+**Decoy** triggers an idle car alarm for six seconds. It has an 18-second cooldown. The script checks the original handle and model before stopping the alarm. Nearby NPC reactions depend on the game.
+
+### Skills and portraits
+
+The first successful bundle collection gives 65 XP for the quick trace or 100 for Switchboard. A live camera or successful crypto drain gives 35 XP, a wallet skim gives 15, and a paid Shadow job gives 85. Repeating an XP source on the same target has a two-minute cooldown in the session. Earn one point per 100 XP up to six. Each upgrade costs one. Buy the first upgrade in a branch to unlock the second.
+
+| Branch | First upgrade | Second upgrade |
+| --- | --- | --- |
+| ATM | Buffer adds three seconds to either challenge. | Overflow increases the total by 25%. |
+| Camera | Optics adds 4× zoom. | Relay hops between nearby feeds. |
+| Shadow | Cover tolerates a 1.5-second gap in tracking. | Inside Man shortens tracking to six seconds and pays 25% more. |
+
+XP, skills, Shadow wins and the portrait preference persist in VISE script storage. The original four purchases carry over. The free portrait toggle starts off. It enables a small live crop centred on the projected head, taken only from the foreground game client. No image is saved or sent. Scenery or UI can obscure a face. Exclusive fullscreen and some presentation paths can produce a blank crop.
 
 ## Verification
 
-Automated tests run against the VISE 0.9.10 offline host with simulated native replies and against the Rust overlay on Windows. In-game acceptance still requires a live 1.0.2.1 session. Check controller input, prop placement and removal, cash in the wallet, camera restoration, in-game HUD visibility and the optional crop on the target runner. No save files are bundled or modified by setup.
+Tests use VISE 0.9.10's offline host with simulated native replies and the Rust overlay on Windows. Live acceptance still needs a 1.0.2.1 session. Check controller focus, cash placement, spark visibility, collection, marker cleanup, actual wallet persistence, camera restoration, AI behaviour and the optional crop. Setup leaves saves alone.

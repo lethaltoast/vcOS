@@ -9,9 +9,9 @@ Use the Windows x64 Runner Bundle and Developer SDK from [VISE 0.9.10](https://g
 .\tests\install.tests.ps1
 ```
 
-The first script checks the two entry files are identical. It runs the deployed Luau entry and network module with the runner's real plugin, libraries and 1.0.2.1 profile. The offline host simulates native responses and input. These tests check selection, cooldowns, money, cleanup, persistence, camera ownership, portrait requests, hot reload and keyboard controls. The keyboard completion test runs an entire ATM trace and picks up all three marker payments after the scanner closes. Keep both `vcos.luau` files in sync when editing.
+The first script checks the two entry files are identical. It runs the deployed Luau entry and gameplay modules with the runner's real plugin, libraries and 1.0.2.1 profile. The offline host simulates native responses and input. These tests check selection, cooldowns, money, cleanup, persistence, camera ownership, portrait requests, hot reload and keyboard controls. Keyboard tests solve both ATM modes from scanner activation through all three collections after stowing. They check the 64-bit bundle IDs, physics flags and the 2× payment. The board suite exercises 1,000 generated puzzles. Additional cases cover live Focus polling, alarms, LOS interruptions, escape rewards, a changed vehicle model and marker removal on reload. Keep both `vcos.luau` files in sync when editing.
 
-The second script uses isolated runners under the temporary directory. It covers preflight across multiple targets, source checkout resolution, previews, repeat installation, changed files, damaged backups and restoration. It prints the fixture directory for inspection. Pass `-Package` with an extracted vcOS folder to test a distribution instead.
+The second script uses isolated runners under the temporary directory. It covers preflight across multiple targets, source checkout resolution, previews, repeat installation, edited modules, incomplete backups, a locked entry during replacement, partial-install rollback and restoration. It prints the fixture directory for inspection. Pass `-Package` with an extracted vcOS folder to test a distribution instead.
 
 ## Windows overlay
 
@@ -34,6 +34,9 @@ Use a backed-up single-player save with [the gameplay guide](GAMEPLAY.md). Recor
 - [ ] Open and stow the scanner with both input methods. Check pedestrian and vehicle actions, standby, RC exit, phone focus and the fallback HUD with the overlay disabled.
 - [ ] Scan a physical ATM. Lose one trace, verify the lockout and win another. Watch for sparks and three drops. Compare the wallet before and after each pickup. Leave one behind until expiry and check for leftovers and duplicate payouts.
 - [ ] Enter CCTV, pan and zoom. Confirm remote profiling is read-only. Test disconnect, target loss, switching characters, timeout and script reload. The normal camera and controls should return.
-- [ ] Unlock both skill branches, test the duration, bonus, zoom and Relay and confirm purchased skills survive restart. Verify a failed action awards no XP.
+- [ ] Use Switchboard with both input methods. Confirm the cursor wraps, both rotations work, a timed-out board locks the site for 45 seconds and currency changes only on pickup.
+- [ ] Hold Focus on two separate pedestrians. Change zoom or feeds and confirm the readout resets. Start a tail. Break contact, regain the subject, escape and check the payout. Repeat with an uninterrupted tail and a cancellation. Look for stale blips.
+- [ ] Trigger Decoy and check duration, cooldown, vehicle streaming and pause. Check RC and spin-out separately.
+- [ ] Unlock all three skill branches. Test Buffer, Overflow, Optics, Relay, Cover and Inside Man and confirm purchased skills survive restart. Verify a failed action awards no XP.
 - [ ] With portraits off and then on, check a visible head, a partly obstructed head, focus loss and reopening. Test borderless and fullscreen separately. A blank game client crop is possible on some renderers.
 - [ ] If FruitBowl Play is present, change the filter, range and scale, stow the phone and confirm the scanner updates. Close the runner and test rollback against the original files.

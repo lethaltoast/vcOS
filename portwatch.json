@@ -4,7 +4,7 @@
   "name": "vcOS",
   "version": "1.1.0",
   "author": "lethaltoast",
-  "description": "Street network for GTA VI 1.0.2.1. Profile pedestrians, drive remotely, link to CCTV and solve ATM signal challenges with collectible payouts.",
+  "description": "Street network for GTA VI 1.0.2.1. Scan pedestrians, link to CCTV, tail Shadow targets, set off vehicle decoys and solve two ATM games for collectible payouts.",
   "game": "gtavi",
   "gameVersion": "1.0.2.1",
   "category": "Gameplay & UI",
@@ -24,6 +24,8 @@
     "portwatch.json",
     "README.md",
     "payload/scripts/lib/vcos_network.luau",
+    "payload/scripts/lib/vcos_operations.luau",
+    "payload/scripts/lib/vcos_switchboard.luau",
     "GAMEPLAY.md"
   ],
   "dependencies": [
@@ -37,6 +39,6 @@
   ],
   "postInstall": {
     "installerScript": "install-vcos.ps1",
-    "description": "Installs vcos.luau, vcos-overlay.asi, profile data lists, and SFX into your Vodka release directory."
+    "description": "Installs the vcOS scanner and gameplay libraries, Windows overlay, profiles and effects into the selected VISE runner."
   }
 }
