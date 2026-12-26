@@ -2,11 +2,16 @@
   <img src="branding/vcos_wordmark.jpg" alt="vcOS Logo" width="100%" />
 </p>
 
-# vcOS - Watch Dogs Ped &amp; Vehicle Hacking for GTA VI
+# vcOS • Street network for GTA VI
 
-Inspired by the iconic phone hacking and citizen profiling systems of the **Watch Dogs** games, **vcOS** turns **GTA VI**'s native **WAiNK** mode into a live street-level profiler and hacking toolkit.
+The **1.1.0 third preview** brings device targeting to the WAiNK scanner on **GTA VI 1.0.2.1** with **VISE 0.9.10**. Hold **D-pad Up** on foot, or hold **Ctrl + Up** for keyboard access. Scan the street, pick a target and follow the prompts.
 
-Hold **DPAD Up** to bring up your scanner and every nearby pedestrian and vehicle lights up with Watch Dogs-style diamonds, animated signal lines, live profile cards, and instant one-button hacks — all paired with custom sound effects and clean in-world UI.
+- **ATMs** offer a quick three-input trace or a timed Switchboard puzzle for double the cash. A successful link requests sparks and three physical drops. Walk to each marker for in-game wallet credit. FruitBowl Play can show a receipt for the latest payout.
+- **CCTV** gives you a temporary live camera with pan, zoom and read-only pedestrian profiles. Unlock Relay to switch feeds while keeping your zoom and the original time limit. Tag a pedestrian to begin **Shadow**, then tail them on foot and escape for an in-game payout.
+- **Focus** reads live pedestrian activity while you hold LT or Tab. **Decoy** sets off a nearby car alarm for six seconds.
+- **Skills** opens with **RB** or **K**. Spend earned points across ATM, camera and Shadow branches. A separate opt-in setting enables a live head crop in the Windows overlay.
+
+See the [gameplay and rollback guide](GAMEPLAY.md) for timing, controls and limitations. [Verification instructions](TESTING.md) cover offline tests and the remaining live game checks. The existing showcase below illustrates the earlier pedestrian and vehicle features.
 
 ---
 
@@ -68,14 +73,14 @@ Scan any nearby NPC on the streets of Leonida to uncover their generated name, o
 ### Polish &amp; Quality of Life
 - **Seamless WAiNK Integration:** Only activates inside WAiNK mode (`DPAD Up` hold) and hides automatically when you pause, open the map/settings, minimize, or alt-tab.
 - **Custom SFX:** Watch Dogs-style audio cues for scanner open, target lock, shock, panic/flee, eject, and cash skim.
-- **Optional FruitBowl Integration:** Adjust target filters (**All Targets**, **Peds Only**, **Vehicles Only**), scan radius, and HUD **UI Scale** (**Small 80% / Default 100% / Large 120% / X-Large 145%**) live from [FruitBowl v1.2.5+](https://github.com/lethaltoast/FruitBowl).
+- [FruitBowl Play](https://github.com/lethaltoast/FruitBowl) is optional. Its in-game phone screen changes the filter between All, Peds, Cars and Devices. The existing control channel also accepts a 6–30 m radius and 70–145% UI scale.
 
 ---
 
 ## Requirements
 
-- **Vodka**, **PengVIn** (Windows/Proton), **VIctory - Bogdy**, or **larp-more-better (LMB / CNF)** (GTA VI `1.0.2.1`)
-- **VISE v0.9.8+** (`vise-luau.asi` + `scripts/lib/vise_helpers.luau`) — [Download VISE](https://github.com/letilav0/VISE/releases)
+- A Windows x64 runner for GTA VI 1.0.2.1 with [VISE 0.9.10](https://github.com/letilav0/VISE/releases/tag/v0.9.10), Luau, HUD and events.
+- The installer recognizes Vodka, PengVIn, VIctory-Bogdy and larp-more-better. Runner detection does not establish graphics compatibility. Test on a backed-up save.
 
 ## What's New in v1.0.2
 - **Multi-Runner Support & Multi-Select Installer:** `install-vcos.ps1` now auto-detects **Vodka**, **PengVIn** (Windows/Proton), **VIctory - Bogdy**, and **larp-more-better (LMB / CNF)** — pick one, multiple (`1,2,3`), **All (`A`)**, or add a custom runner folder (`C`).
@@ -90,22 +95,31 @@ Scan any nearby NPC on the streets of Leonida to uncover their generated name, o
 - **No Hotkey Hijacking:** `F8`/`F9` debug/manual hotkeys are now **off by default** so they never conflict with Vodka's FPS counter hotkey.
 - **Live FruitBowl Sync:** Filter (`All Targets`, `Peds Only`, `Vehicles Only`) and scan radius changes now sync immediately from FruitBowl via `vise.events`.
 
-## Installation (PortWatch &amp; Manual)
+## Install the preview
 
-1. Download **`vcOS-v1.0.2.zip`** from [Releases](https://github.com/lethaltoast/vcOS/releases).
-2. Extract into `<VodkaDir>\mods\vcOS\` and run:
+Close the game. From this checkout or an extracted preview package, use PowerShell and substitute your runner folder.
 
-```powershell
-.\install-vcos.ps1
-```
+~~~powershell
+.\install-vcos.ps1 -TargetDirs 'D:\Games\Runner'
+~~~
 
-The installer checks for **VISE v0.9.5+**, preserves existing VISE files, and keeps all data and SFX neatly organized inside `mods\vcOS\`. Run `.\uninstall-vcos.ps1` anytime to remove it cleanly.
+Use `-WhatIf` to preview writes. With no parameters, the installer offers a runner picker. Keep this package to restore your previous files with `uninstall-vcos.ps1`. See [GAMEPLAY.md](GAMEPLAY.md) for rollback details. Published releases have their own version-specific instructions.
 
 ## Controls
 
 | Context | Gamepad | Keyboard | Action |
 | :--- | :--- | :--- | :--- |
-| Global | Hold `DPAD Up` | — | Activate vcOS in WAiNK mode |
+| Global | Hold `DPAD Up` | Hold `Ctrl + Up` | Open the scanner on foot |
+| Scanner | `RB` | `K` | Skills and portrait setting |
+| ATM | `A` | `Enter` | Start the trace, then match the three displayed signals |
+| ATM | `X` | `E` | Start Switchboard for double the base reward |
+| Ped on foot or in a feed | Hold `LT` | Hold `Tab` | Focus on activity, phone use, health and estimated take |
+| Live pedestrian profile in CCTV | `RB` | `K` | Start a Shadow tail |
+| Shadow, scanner open | `LS` | `T` | Cancel the job |
+| Vehicle | D-pad Right | `R` | Trigger Decoy |
+| CCTV | `A` | `Enter` | Connect to a nearby camera |
+| Live camera | Right stick, `X`, `Y` | Arrows, `E`, `Q` | Pan, zoom or change feeds with Relay |
+| Trace, camera or skills | `B` | `Backspace` | Cancel or disconnect |
 | Global | `B` | `Backspace` | Exit vcOS / WAiNK mode |
 | Ped | `A` | `Enter` | Shock Phone (6s stun + scream) |
 | Ped | `X` | `E` | Skim Cash / Crypto Drain |
@@ -113,4 +127,4 @@ The installer checks for **VISE v0.9.5+**, preserves existing VISE files, and ke
 | Vehicle | `A` | `Enter` | RC Drive (`RT`/`LT` throttle, `LX` steer, `X`/`E` eject, `B` disconnect) |
 | Vehicle | `X` | `E` | Force-Eject All |
 | Vehicle | `Y` | `Q` | Random Spin Out |
-| Debug | — | `F8` / `F9` | Toggle debug bar / manual test mode |
+| Debug | — | `F8` / `F9` | Debug and manual mode are disabled by default |

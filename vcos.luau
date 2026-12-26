@@ -1,22 +1,8 @@
 --!strict
--- vcOS v4.1 — Watch Dogs Profiler & Hacking OS for GTA VI (VISE v0.9.5 / ABI 1.10)
--- Completely separate from FruitBowl (configurable live via FruitBowl's vcOS Control Panel).
---
--- Features:
---   - WAiNK activation via MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED (state == 9),
---     Hold DPAD_UP (>= 0.28s) latch, or F9 manual override
---   - All nearby on-foot human NPCs & vehicles via PED::GET_PED_NEARBY_PEDS,
---     PED::GET_PED_NEARBY_VEHICLES, PED::GET_VEHICLE_PED_IS_USING, and safe staggered fallbacks
---     (excluding animals / non-human peds and all 15 Mannequins models)
---   - All 3 verified GTA VI 1.0.2.1 ATM models via 64-bit vise.mm3_64 + staggered probes
---   - Multi-peer HUD payload field [23] + backwards-compatible fields [0..22]
---   - Real hacks:
---       Peds:     [A] Electrocute/Stun  [X] Skim Cash (real wallet)  [Y] Panic / Flee
---       Vehicles: [A] Forward           [X] Alarm                    [Y] Disarm Security
---       ATMs:     [A] Jackpot ATM (cash drops + sparks)
-
+-- vcOS 1.1.0 | VISE 0.9.10 | GTA VI 1.0.2.1
+-- Native calls run on the script tick. The render callback only draws cached state.
+local Network = require("vcos_network")
 local ROT_ORDER_ZYX = 2
-local FLEECA_WALLET_BUCKET = 0x96F2DE61
 local NULL_HANDLE = string.rep("\0", 16)
 local MAX_NEARBY_SLOTS = 64
 local MAX_PED_ATTR_CACHE = 256
@@ -33,12 +19,14 @@ local CFG = {
     skim_cap = 250,      -- $100 / $250 / $500
     hack_peds = true,
     hack_veh = true,
-    hack_atm = false,
-    scan_filter = 0, -- 0 = All, 1 = Peds Only, 2 = Vehicles Only
+    hack_atm = true,
+    ui_scale = 100,
+    scan_filter = 0, -- 0 = All, 1 = Peds Only, 2 = Vehicles Only, 3 = Devices Only
     scan_radius = 14.0,
 }
 
 type TargetData = {
+    model: string?,
     kind: string,
     handle: string,
     x: number,
@@ -85,6 +73,7 @@ type PeerMarker = {
 }
 
 type CachedAtm = {
+    model: string?,
     x: number,
     y: number,
     z: number,
@@ -148,12 +137,14 @@ local STATE = {
     profile_count = 0,
     native_errors = {} :: { [string]: boolean },
     native_error_count = 0,
-    crypto_drain = nil :: { handle: string, name: string, start_t: number, duration: number, reward: number }?,
-    spinout = nil :: { veh: string, elapsed: number, duration: number, dir: number, speed: number }?,
+    crypto_drain = nil :: { handle: string, model: string, name: string, start_t: number, duration: number, reward: number }?,
+    spinout = nil :: { veh: string, model: string, elapsed: number, duration: number, dir: number, speed: number }?,
     nearby_ped_handles = {} :: { string },
-    shocked_peds = {} :: { { handle: string, start_t: number, wake_at: number, phase: string, followup_scream: boolean, recover_at: number } },
+    shocked_peds = {} :: { { handle: string, model: string, start_t: number, wake_at: number, phase: string, followup_scream: boolean, recover_at: number } },
     in_game = false,
-    rc_veh = "",
+    owner = "" :: string,
+    rc_veh = "" :: string,
+    rc_model = "" :: string,
     rc_speed = 0.0,
     rc_steer = 0.0,
     rc_exit_block_until = 0.0,
@@ -266,12 +257,15 @@ local RC_DISABLE_CONTROLS: { number } = {
     0xF8982F00, -- lock-on
 }
 
--- Verified GTA VI 1.0.2.1 ATM model names (pre-hashed once at startup via 64-bit vise.mm3_64)
+-- The three distinct robbery bundles listed by VISE's 1.0.2.1 cash
+-- reference. A known model at one slot must never satisfy a second one.
 local CASH_PROP_MODELS = {
-    mm3_upper("prop_am_com_cash_pile_pocket_01a"),
-    mm3_upper("prop_am_com_cash_roll_pocket_01a"),
+    mm3_upper("prop_am_com_cash_pile_used_02a"),
+    mm3_upper("prop_am_com_cash_pile_used_03a"),
+    mm3_upper("prop_am_com_cash_pile_used_04a"),
 }
 
+-- Verified GTA VI 1.0.2.1 ATM model names, hashed once at startup.
 local ATM_DEFS: { { model: string, hash64: string, valid_cached: boolean } } = {
     { model = "prop_am_atm_bankofliberty_01a", hash64 = mm3_upper("prop_am_atm_bankofliberty_01a"), valid_cached = false },
     { model = "prop_am_atm_conv_01a", hash64 = mm3_upper("prop_am_atm_conv_01a"), valid_cached = false },
@@ -365,7 +359,7 @@ local function show_cash_popup(amt: number)
 end
 
 local function has_native(name: string): boolean
-    if not vise or not vise.native or not vise.native.available or not vise.native.available() then
+    if not vise.native.available() then
         return false
     end
     if vise.native.resolve then
@@ -386,7 +380,8 @@ local function hash_str(s: string): number
     local h = 2166136261
     for i = 1, #s do
         h = bit32.bxor(h, string.byte(s, i))
-        h = (h * 16777619) % 4294967296
+        -- Split the FNV multiplier to keep the low bits exact in a Luau number.
+        h = (h * 403 + bit32.lshift(h,24)) % 4294967296
     end
     return math.abs(h)
 end
@@ -399,13 +394,26 @@ local function finite(v: any): boolean
     return type(v) == "number" and v == v and v > -1e9 and v < 1e9
 end
 
+local function apply_filter(n: number)
+    CFG.scan_filter = n
+    CFG.hack_peds = n == 0 or n == 1
+    CFG.hack_veh = n == 0 or n == 2
+    CFG.hack_atm = n == 0 or n == 3
+    local t = STATE.target
+    if t and not ((t.kind == "ped" and CFG.hack_peds) or (t.kind == "vehicle" and CFG.hack_veh)
+        or ((t.kind == "atm" or t.kind == "cctv") and CFG.hack_atm)) then
+        STATE.target = nil
+        table.clear(STATE.peers)
+    end
+end
+
 local function sync_config_from_storage()
     if type(vise.storage) ~= "table" or type(vise.storage.get) ~= "function" then
         return
     end
     local function get_num(key: string, default_v: number): number
         local ok, v = pcall(vise.storage.get, key)
-        if ok and type(v) == "number" then
+        if ok and finite(v) then
             return v
         end
         return default_v
@@ -414,37 +422,28 @@ local function sync_config_from_storage()
     CFG.waink_mode = get_num("vcos_waink_mode", 1)
     CFG.magnetism = get_num("vcos_magnetism", 2)
     CFG.line_enabled = get_num("vcos_line_on", 1) ~= 0
-    CFG.skim_cap = get_num("vcos_skim_cap", 250)
-    CFG.scan_filter = get_num("vcos_scan_filter", 0)
-    if CFG.scan_filter == 1 then
-        CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = true, false, false
-    elseif CFG.scan_filter == 2 then
-        CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = false, true, false
-    else
+    CFG.skim_cap = clamp_int(get_num("vcos_skim_cap", 250),50,500)
+    apply_filter(clamp_int(get_num("vcos_scan_filter", 0),0,3))
+    if CFG.scan_filter == 0 then
         CFG.hack_peds = get_num("vcos_hack_peds", 1) ~= 0
         CFG.hack_veh = get_num("vcos_hack_veh", 1) ~= 0
-        CFG.hack_atm = false
+        CFG.hack_atm = get_num("vcos_hack_atm", 1) ~= 0
     end
     local r = get_num("vcos_scan_radius", 14)
     CFG.scan_radius = if r >= 6 and r <= 30 then r else 14.0
     local sc = get_num("vcos_ui_scale", 100)
     CFG.ui_scale = if sc >= 70 and sc <= 145 then sc else 100
-    pcall(vise.storage.set, "vcos_live_phone_state", STATE.last_phone_state)
+    if get_num("vcos_live_phone_state",-1000) ~= STATE.last_phone_state then
+        pcall(vise.storage.set, "vcos_live_phone_state", STATE.last_phone_state)
+    end
 end
 
 -- Live IPC listener from FruitBowl's vcOS panel (bypasses per-script storage isolation).
 if type(vise.events) == "table" and type(vise.events.on) == "function" then
     pcall(vise.events.on, "vcos_cfg", function(payload: any)
         if type(payload) ~= "table" then return end
-        if type(payload.filter) == "number" then
-            CFG.scan_filter = payload.filter
-            if payload.filter == 1 then
-                CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = true, false, false
-            elseif payload.filter == 2 then
-                CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = false, true, false
-            else
-                CFG.hack_peds, CFG.hack_veh, CFG.hack_atm = true, true, false
-            end
+        if finite(payload.filter) and payload.filter%1 == 0 and payload.filter >= 0 and payload.filter <= 3 then
+            apply_filter(payload.filter)
             pcall(vise.storage.set, "vcos_scan_filter", payload.filter)
         end
         if type(payload.radius) == "number" and payload.radius >= 6 and payload.radius <= 30 then
@@ -456,7 +455,7 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
             pcall(vise.storage.set, "vcos_ui_scale", payload.ui_scale)
         end
         if type(vise.log) == "function" then
-            vise.log(string.format("[vcOS] live cfg updated: filter=%d peds=%s veh=%s rad=%.0fm scale=%d%%",
+            log(string.format("live cfg updated: filter=%d peds=%s veh=%s rad=%.0fm scale=%d%%",
                 CFG.scan_filter, tostring(CFG.hack_peds), tostring(CFG.hack_veh), CFG.scan_radius, math.floor(CFG.ui_scale or 100)))
         end
     end)
@@ -659,6 +658,13 @@ local function pad_axis(axis: string): number
     return 0.0
 end
 
+local function phone_overlay_busy(): boolean
+    local phone = vise.gameui and vise.gameui.phone
+    if not phone or type(phone.screen_state) ~= "function" then return false end
+    local ok, state = pcall(phone.screen_state)
+    return ok and type(state) == "table" and state.native_overlay_busy == true
+end
+
 local function is_waink_state(me: string): boolean
     local st = -1
     local active = false
@@ -696,7 +702,7 @@ local function get_cam_ray(me: string, px: number, py: number, pz: number): (num
     note_native_err("CAMERA::GET_GAMEPLAY_CAM_COORD", ok_c, cx)
     local ok_r, rx, _ry, rz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", ROT_ORDER_ZYX)
     note_native_err("CAMERA::GET_GAMEPLAY_CAM_ROT", ok_r, rx)
-    if ok_c and ok_r and finite(cx) and finite(rx) and finite(rz) then
+    if ok_c and ok_r and finite(cx) and finite(cy) and finite(cz) and finite(rx) and finite(rz) then
         local cp = math.cos(rx)
         local fx = -math.sin(rz) * cp
         local fy = math.cos(rz) * cp
@@ -745,10 +751,37 @@ local function ped_is_crypto(handle: string): boolean
     return (hash_str(handle .. ":crypto") % 4) == 0
 end
 
+-- Use one estimate for the Focus display and for the actual local action.
+-- A full wallet or failed inventory operation can still reduce the credit.
+local function skim_reward(handle: string): number
+    if ped_is_crypto(handle) then return 600 + (hash_str(handle .. ":amt") % 1900) end
+    return 40 + (hash_str(handle) % (math.max(CFG.skim_cap, 50) - 39))
+end
+
+local street = Network.new({
+    subscribe = vise.events and vise.events.on,
+    hash = mm3_upper, seed = hash_str, error = note_native_err, exists = entity_exists,
+    project = project, crypto = ped_is_crypto, skim = skim_reward, log = log, has = has_native,
+    sfx = play_sfx, cash = show_cash_popup, cashModels = CASH_PROP_MODELS,
+    axis = pad_axis, down = key_is_down,
+    feedChanged = function()
+        -- Never carry a remote pedestrian lock into local scanner actions.
+        STATE.target = nil
+        STATE.last_target_handle = ""
+        STATE.target_lost_until = 0
+        STATE.lt_locked = false
+        STATE.scan_accum = 0.1
+        table.clear(STATE.peers)
+    end,
+    pressed = function(btn: string, key: string): boolean
+        return pad_just_pressed(btn) or key_just_pressed(key)
+    end,
+})
+
 local function build_ped_target(cand: string, px: number, py: number, pz: number, attr_opt: PedAttr?): TargetData?
     local okc, ex, ey, ez = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", cand, true)
     note_native_err("ENTITY::GET_ENTITY_COORDS", okc, ex)
-    if not okc or not finite(ex) then
+    if not okc or not (finite(ex) and finite(ey) and finite(ez)) then
         return nil
     end
     local dx, dy, dz = ex - px, ey - py, ez - pz
@@ -766,6 +799,7 @@ local function build_ped_target(cand: string, px: number, py: number, pz: number
     local skim_lbl = if ped_is_crypto(cand) then "Skim Crypto" else "Skim Cash"
     return {
         kind = "ped",
+        model = attr.model_hex,
         handle = cand,
         x = ex,
         y = ey,
@@ -790,7 +824,7 @@ end
 local function build_veh_target(cand: string, px: number, py: number, pz: number): TargetData?
     local okc, ex, ey, ez = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", cand, true)
     note_native_err("ENTITY::GET_ENTITY_COORDS", okc, ex)
-    if not okc or not finite(ex) then
+    if not okc or not (finite(ex) and finite(ey) and finite(ez)) then
         return nil
     end
     local dx, dy, dz = ex - px, ey - py, ez - pz
@@ -826,37 +860,15 @@ local function build_veh_target(cand: string, px: number, py: number, pz: number
     }
 end
 
-local function build_atm_target(obj: string, px: number, py: number, pz: number, ex: number, ey: number, ez: number): TargetData?
-    local dx, dy, dz = ex - px, ey - py, ez - pz
-    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-    if dist > CFG.scan_radius then
-        return nil
-    end
-    local on_screen, sx, sy = project(ex, ey, ez + 0.55)
-    if not on_screen then
-        return nil
-    end
-    return {
-        kind = "atm",
-        handle = obj,
-        x = ex,
-        y = ey,
-        z = ez,
-        dist = dist,
-        sx = sx,
-        sy = sy,
-        name = "FLEECA ATM",
-        initials = "$",
-        fact = "CASH DISPENSER EXPLOITABLE",
-        job_line = "Leonida ATM Terminal",
-        age_line = "Status: Vulnerable",
-        prompts = "[A] Jackpot ATM",
-        display_name = "FLEECA ATM",
-        display_initials = "$",
-        display_fact = "CASH DISPENSER EXPLOITABLE",
-        display_job = "Leonida ATM Terminal",
-        display_age = string.format("Status: Vulnerable  |  %.0fm", dist),
-    }
+local function build_device(obj: string, pos: CachedAtm, px: number, py: number, pz: number, kind: string): TargetData?
+    local dist = math.sqrt((pos.x-px)^2+(pos.y-py)^2+(pos.z-pz)^2)
+    if dist > CFG.scan_radius then return nil end
+    local on,sx,sy = project(pos.x,pos.y,pos.z+(if kind=="atm" then 0.55 else 0))
+    if not on then return nil end
+    return street:describe({
+        kind=kind, model=pos.model, handle=obj, handleId=tostring(hash_str(obj)), x=pos.x,y=pos.y,z=pos.z,
+        sx=sx,sy=sy,dist=dist,
+    })
 end
 
 local function read_managed_handle_array(arr_ptr_buf: buffer, max_slots: number, tag: string): ({ string }, number)
@@ -870,7 +882,7 @@ local function read_managed_handle_array(arr_ptr_buf: buffer, max_slots: number,
     end
     local addr_hex = string.format("0x%08X%08X", hi, lo)
     local ok_h, hdr = pcall(vise.memory.read, addr_hex, 0x28)
-    if not ok_h or hdr == nil then
+    if not ok_h or typeof(hdr) ~= "buffer" or buffer.len(hdr) < 0x28 then
         return {}, 0
     end
     local count = buffer.readu32(hdr, 0x08)
@@ -892,7 +904,7 @@ local function read_managed_handle_array(arr_ptr_buf: buffer, max_slots: number,
     local n = math.min(count, max_slots)
     local total = 0x28 + n * 16
     local ok_f, full = pcall(vise.memory.read, addr_hex, total)
-    if not ok_f or full == nil then
+    if not ok_f or typeof(full) ~= "buffer" or buffer.len(full) < total or buffer.readu32(full,0x10) ~= 16 or buffer.readu32(full,8) < n then
         return {}, 0
     end
     local out: { string } = {}
@@ -914,24 +926,26 @@ local function find_target(me: string, px: number, py: number, pz: number)
 
     -- Preserve locked target during LT lock, while still scanning nearby peers & diagnostics
     local locked_valid: TargetData? = nil
-    if STATE.lt_locked and STATE.target ~= nil then
+    if STATE.lt_locked and STATE.target ~= nil and not street.view then
         local locked_h = STATE.target.handle
         if entity_exists(locked_h) then
             if STATE.target.kind == "ped" then
                 if not entity_is_dead(locked_h) then
-                    locked_valid = build_ped_target(locked_h, px, py, pz, nil) or STATE.target
+                    locked_valid = if CFG.hack_peds then build_ped_target(locked_h, px, py, pz, nil) else nil
                 end
             elseif STATE.target.kind == "vehicle" then
-                locked_valid = build_veh_target(locked_h, px, py, pz) or STATE.target
+                locked_valid = if CFG.hack_veh then build_veh_target(locked_h, px, py, pz) else nil
             else
-                locked_valid = STATE.target
+                locked_valid = if CFG.hack_atm and street:matches(locked_h, STATE.target.model) then build_device(locked_h, STATE.target, px, py, pz, STATE.target.kind) else nil
             end
         end
     end
 
+    local scanPeds = street.view ~= nil or CFG.hack_peds
+    local scanVehicles = not street.view and CFG.hack_veh
     local my_veh = ""
-    if has_native("PED::IS_PED_IN_ANY_VEHICLE") and has_native("PED::GET_VEHICLE_PED_IS_USING") then
-        local oki, in_v = pcall(vise.native.call, "PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", me, false)
+    if scanVehicles and has_native("PED::IS_PED_IN_ANY_VEHICLE") and has_native("PED::GET_VEHICLE_PED_IS_USING") then
+        local oki, in_v = pcall(vise.native.call, "PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", me, false, false, false)
         if oki and in_v == true then
             local okv, mv = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", me, false)
             if okv and vise.native.handle_valid(mv) then
@@ -950,7 +964,7 @@ local function find_target(me: string, px: number, py: number, pz: number)
     local scan_mode = "nearby"
 
     local function consider(t: TargetData?, priority_bonus: number)
-        if t == nil then
+        if t == nil or (street.view and t.kind ~= "ped") then
             return
         end
         local cdx, cdy = t.sx - 0.5, t.sy - 0.5
@@ -969,7 +983,7 @@ local function find_target(me: string, px: number, py: number, pz: number)
     end
 
     local function process_vehicle(veh: string, bonus: number)
-        if not CFG.hack_veh then
+        if not scanVehicles then
             return
         end
         if not vise.native.handle_valid(veh) or veh == my_veh or seen[veh] then
@@ -996,14 +1010,14 @@ local function find_target(me: string, px: number, py: number, pz: number)
             n_excl += 1
             return
         end
-        if CFG.hack_veh and has_native("PED::GET_VEHICLE_PED_IS_USING") then
+        if scanVehicles and has_native("PED::GET_VEHICLE_PED_IS_USING") then
             local okv, veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", cand, false)
             note_native_err("PED::GET_VEHICLE_PED_IS_USING", okv, veh)
             if okv and type(veh) == "string" then
                 process_vehicle(veh, 0.01)
             end
         end
-        if CFG.hack_peds then
+        if scanPeds then
             n_peds += 1
             table.insert(ped_list, cand)
             consider(build_ped_target(cand, px, py, pz, attr), 0.0)
@@ -1017,13 +1031,6 @@ local function find_target(me: string, px: number, py: number, pz: number)
             process_ped(prev_t.handle)
         elseif prev_t.kind == "vehicle" then
             process_vehicle(prev_t.handle, 0.0)
-        elseif prev_t.kind == "atm" then
-            seen[prev_t.handle] = true
-            local refreshed = build_atm_target(prev_t.handle, px, py, pz, prev_t.x, prev_t.y, prev_t.z)
-            if refreshed ~= nil then
-                n_atms += 1
-                consider(refreshed, 0.04)
-            end
         end
     end
 
@@ -1031,7 +1038,7 @@ local function find_target(me: string, px: number, py: number, pz: number)
     --    In GTA VI 1.0.2.1 (RAGE 9), GET_PED_NEARBY_PEDS writes a managed script array pointer
     --    into [arg1] (count at +0x08, cap at +0x0C, elem_size=16 at +0x10, 16-byte handles at +0x28).
     local nearby_ped_count = 0
-    if (CFG.hack_peds or CFG.hack_veh) and has_native("PED::GET_PED_NEARBY_PEDS") then
+    if (scanPeds or scanVehicles) and has_native("PED::GET_PED_NEARBY_PEDS") then
         buffer.writeu32(nearby_arr_ptr, 0, 0)
         buffer.writeu32(nearby_arr_ptr, 4, 0)
         local ok_np, err_np = pcall(vise.native.call, "PED::GET_PED_NEARBY_PEDS", "h,buf,i32->", me, nearby_arr_ptr, -1)
@@ -1046,7 +1053,7 @@ local function find_target(me: string, px: number, py: number, pz: number)
     end
 
     -- 1b. Lightweight staggered fallback ONLY if managed array returned 0 peds
-    if nearby_ped_count == 0 and (CFG.hack_peds or CFG.hack_veh) and has_native("PED::GET_CLOSEST_PED") then
+    if nearby_ped_count == 0 and (scanPeds or scanVehicles) and has_native("PED::GET_CLOSEST_PED") then
         scan_mode = "fallback"
         local _cx, _cy, _cz, fx, fy, _fz = get_cam_ray(me, px, py, pz)
         local hlen = math.sqrt(fx * fx + fy * fy)
@@ -1080,15 +1087,13 @@ local function find_target(me: string, px: number, py: number, pz: number)
 
     -- 2. Primary Vehicle Scan: PED::GET_PED_NEARBY_VEHICLES ("h,buf->")
     --    Same RAGE 9 managed script array pointer layout as GET_PED_NEARBY_PEDS.
-    local nearby_veh_count = 0
-    if CFG.hack_veh and has_native("PED::GET_PED_NEARBY_VEHICLES") then
+    if scanVehicles and has_native("PED::GET_PED_NEARBY_VEHICLES") then
         buffer.writeu32(veh_arr_ptr, 0, 0)
         buffer.writeu32(veh_arr_ptr, 4, 0)
         local ok_nv, err_nv = pcall(vise.native.call, "PED::GET_PED_NEARBY_VEHICLES", "h,buf->", me, veh_arr_ptr)
         note_native_err("PED::GET_PED_NEARBY_VEHICLES", ok_nv, err_nv)
         if ok_nv then
-            local veh_handles, raw_vcnt = read_managed_handle_array(veh_arr_ptr, MAX_NEARBY_SLOTS, "vehs")
-            nearby_veh_count = raw_vcnt
+            local veh_handles = read_managed_handle_array(veh_arr_ptr, MAX_NEARBY_SLOTS, "vehs")
             for _, veh in ipairs(veh_handles) do
                 process_vehicle(veh, 0.0)
             end
@@ -1098,7 +1103,7 @@ local function find_target(me: string, px: number, py: number, pz: number)
     -- Primary vehicle enumeration uses PED::GET_PED_NEARBY_VEHICLES managed script array
 
     -- 3. Staggered ATM Scan (~0.30s) across all 3 verified GTA VI 1.0.2.1 ATM models + cached ATM refresh
-    if CFG.hack_atm then
+    if CFG.hack_atm and not street.view then
         if STATE.atm_accum >= 0.30 and has_native("OBJECT::GET_CLOSEST_OBJECT_OF_TYPE") then
             STATE.atm_accum = 0.0
             local can_check_model = has_native("STREAMING::IS_MODEL_VALID")
@@ -1122,14 +1127,14 @@ local function find_target(me: string, px: number, py: number, pz: number)
                         vise.native.call,
                         "OBJECT::GET_CLOSEST_OBJECT_OF_TYPE",
                         "v3,f32,u64,u64,b->h",
-                        px, py, pz, 22.0, def.hash64, 0, false
+                        px, py, pz, CFG.scan_radius, def.hash64, 0, false
                     )
                     note_native_err("OBJECT::GET_CLOSEST_OBJECT_OF_TYPE", ok_obj, obj)
-                    if ok_obj and type(obj) == "string" and vise.native.handle_valid(obj) and entity_exists(obj) then
+                    if ok_obj and street:matches(obj,def.hash64) then
                         local okc, ex, ey, ez = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", obj, true)
                         note_native_err("ENTITY::GET_ENTITY_COORDS", okc, ex)
-                        if okc and finite(ex) then
-                            STATE.cached_atms[obj] = { x = ex, y = ey, z = ez }
+                        if okc and finite(ex) and finite(ey) and finite(ez) then
+                            STATE.cached_atms[obj] = { x = ex, y = ey, z = ez, model = def.hash64 }
                         end
                     end
                 end
@@ -1137,15 +1142,15 @@ local function find_target(me: string, px: number, py: number, pz: number)
         end
 
         for obj, pos in pairs(STATE.cached_atms) do
-            if not entity_exists(obj) then
+            if not street:matches(obj,pos.model) then
                 STATE.cached_atms[obj] = nil
             else
                 local d = math.sqrt((pos.x - px) ^ 2 + (pos.y - py) ^ 2 + (pos.z - pz) ^ 2)
-                if d > 24.0 then
+                if d > CFG.scan_radius then
                     STATE.cached_atms[obj] = nil
                 elseif not seen[obj] then
                     seen[obj] = true
-                    local t_atm = build_atm_target(obj, px, py, pz, pos.x, pos.y, pos.z)
+                    local t_atm = build_device(obj, pos, px, py, pz, "atm")
                     if t_atm ~= nil then
                         n_atms += 1
                         consider(t_atm, 0.04)
@@ -1155,10 +1160,16 @@ local function find_target(me: string, px: number, py: number, pz: number)
         end
     end
 
+    if CFG.hack_atm then
+        street:probe({x=px,y=py,z=pz},CFG.scan_radius)
+        for obj, pos in pairs(street.nodes :: {[string]: CachedAtm}) do
+            if not seen[obj] then consider(build_device(obj,pos,px,py,pz,"cctv"),0.035) end
+        end
+    end
     local final_target = if locked_valid ~= nil then locked_valid else best
     if final_target ~= nil then
         STATE.target_lost_until = STATE.clock + 0.35
-    elseif STATE.target ~= nil and STATE.clock < STATE.target_lost_until and entity_exists(STATE.target.handle) then
+    elseif STATE.target ~= nil and not street.view and STATE.clock < STATE.target_lost_until and entity_exists(STATE.target.handle) then
         -- Hold existing target briefly during transient occlusion/edge crossings so card never flashes
         if STATE.target.kind ~= "ped" or not entity_is_dead(STATE.target.handle) then
             final_target = STATE.target
@@ -1168,6 +1179,11 @@ local function find_target(me: string, px: number, py: number, pz: number)
 
     if final_target == nil or final_target.handle ~= STATE.active_portrait_handle then
         STATE.hack_menu_open = false
+    end
+    -- Bind the alarm command to the vehicle that was actually profiled.
+    if final_target and final_target.kind == "vehicle" and not final_target.model then
+        local ok, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", final_target.handle)
+        if ok and type(model) == "string" then final_target.model = string.upper(model) end
     end
     STATE.target = final_target
     STATE.nearby_ped_handles = ped_list
@@ -1196,7 +1212,7 @@ local function find_target(me: string, px: number, py: number, pz: number)
     end
 
     -- Build up to 16 secondary on-screen peer markers (closest to center first)
-    table.sort(onscreen, function(a, b)
+    table.sort(onscreen, function(a: {cdist:number,t:TargetData}, b: {cdist:number,t:TargetData})
         return a.cdist < b.cdist
     end)
     local peers_out: { PeerMarker } = {}
@@ -1205,8 +1221,8 @@ local function find_target(me: string, px: number, py: number, pz: number)
             break
         end
         if item.t.handle ~= final_handle then
-            local kind_ch = if item.t.kind == "vehicle" then "V" elseif item.t.kind == "atm" then "A" else "P"
-            local z_off = if item.t.kind == "atm" then 0.55 elseif item.t.kind == "vehicle" then 0.25 else 0.08
+            local kind_ch = if item.t.kind == "vehicle" then "V" elseif item.t.kind == "atm" then "A" elseif item.t.kind == "cctv" then "C" else "P"
+            local z_off = if item.t.kind == "atm" then 0.55 elseif item.t.kind == "vehicle" then 0.25 elseif item.t.kind == "cctv" then 0 else 0.08
             table.insert(peers_out, {
                 handle = item.t.handle,
                 z_off = z_off,
@@ -1234,13 +1250,13 @@ local function tick_crypto_drain(px: number, py: number, pz: number)
     if d == nil then
         return
     end
-    if not entity_exists(d.handle) or entity_is_dead(d.handle) then
+    if not street:matches(d.handle,d.model) or entity_is_dead(d.handle) then
         STATE.crypto_drain = nil
         toast("Crypto Drain Lost!")
         return
     end
     local okc, ex, ey, ez = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", d.handle, true)
-    if not okc or not finite(ex) then
+    if not okc or not (finite(ex) and finite(ey) and finite(ez)) then
         STATE.crypto_drain = nil
         toast("Crypto Drain Lost!")
         return
@@ -1248,7 +1264,7 @@ local function tick_crypto_drain(px: number, py: number, pz: number)
     local dist = math.sqrt((ex - px) ^ 2 + (ey - py) ^ 2 + (ez - pz) ^ 2)
     local aggro = false
     if has_native("PED::IS_PED_IN_COMBAT") then
-        local ok1, r1 = pcall(vise.native.call, "PED::IS_PED_IN_COMBAT", "h,h->b", d.handle, "")
+        local ok1, r1 = pcall(vise.native.call, "PED::IS_PED_IN_COMBAT", "h,h->b", d.handle, NULL_HANDLE)
         if ok1 and r1 == true then aggro = true end
     end
     if not aggro and has_native("PED::IS_PED_FLEEING") then
@@ -1265,15 +1281,12 @@ local function tick_crypto_drain(px: number, py: number, pz: number)
     if elapsed >= d.duration then
         local amt = d.reward
         STATE.crypto_drain = nil
-        if has_native("VISE::_ADD_CASH") then
-            local ok, res = pcall(vise.native.call, "VISE::_ADD_CASH", "u32,i64->i64", FLEECA_WALLET_BUCKET, amt)
-            note_native_err("VISE::_ADD_CASH", ok, res)
-            if ok then
-                play_sfx("generic.mp3")
-                show_cash_popup(amt)
-                log(string.format("hack: crypto_complete ped=%s amt=$%d", d.name, amt))
-                return
-            end
+        local paid, why = street:credit(amt)
+        if paid > 0 then
+            play_sfx("generic.mp3")
+            street:earn("ped"..d.handle,35)
+        else
+            toast(why)
         end
     end
 end
@@ -1404,7 +1417,7 @@ local function read_vehicle_frame(veh: string): (boolean, number, number, number
             on_wheels = w_res
         end
     end
-    local okv, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, 0)
+    local okv, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, -1)
     note_native_err("ENTITY::GET_ENTITY_VELOCITY", okv, vx)
     local okf, fx, fy, _fz = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", veh)
     note_native_err("ENTITY::GET_ENTITY_FORWARD_VECTOR", okf, fx)
@@ -1422,14 +1435,19 @@ local function read_vehicle_frame(veh: string): (boolean, number, number, number
     return on_wheels, v_fwd, v_lat, vz, dfx, dfy, rx, ry, 1.0
 end
 
+local function stop_spinout()
+    local s = STATE.spinout
+    STATE.spinout = nil
+    if s and street:matches(s.veh, s.model) then claim_vehicle_control(s.veh, false) end
+end
+
 local function tick_spinout(step: number)
     local s = STATE.spinout
     if s == nil then
         return
     end
-    if not entity_exists(s.veh) or s.elapsed >= s.duration then
-        claim_vehicle_control(s.veh, false)
-        STATE.spinout = nil
+    if s.elapsed >= s.duration or not street:matches(s.veh, s.model) then
+        stop_spinout()
         return
     end
     s.elapsed += step
@@ -1499,7 +1517,7 @@ local function tick_shocked_peds()
     while i <= #STATE.shocked_peds do
         local entry = STATE.shocked_peds[i]
         local h = entry.handle
-        if not entity_exists(h) or entity_is_dead(h) then
+        if h == STATE.owner or not street:matches(h,entry.model) or entity_is_dead(h) then
             table.remove(STATE.shocked_peds, i)
         elseif entry.phase == "down" then
             if not entry.followup_scream and STATE.clock >= entry.start_t + 0.35 then
@@ -1518,17 +1536,6 @@ local function tick_shocked_peds()
                     end
                 end
                 if not speaking then
-                    if has_native("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE") then
-                        pcall(
-                            vise.native.call,
-                            "AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE",
-                            "h,str,str,i32->",
-                            h,
-                            "GENERIC_FRIGHTENED_HIGH",
-                            "SPEECH_PARAMS_FORCE_SHOUTED",
-                            0
-                        )
-                    end
                     if has_native("AUDIO::PLAY_PAIN") then
                         pcall(vise.native.call, "AUDIO::PLAY_PAIN", "h,i32,f32,b->", h, 8, 1.0, false)
                     end
@@ -1591,7 +1598,7 @@ local function eject_vehicle_occupants(veh: string, me: string)
     end
     local ejected = 0
     local _ow, _vf, _vl, _vz, _dfx, _dfy, rx, ry, fok = read_vehicle_frame(veh)
-    local ok_vv, vvx, vvy, _vvz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h->v3", veh)
+    local ok_vv, vvx, vvy, _vvz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, -1)
     local base_vx = if ok_vv and finite(vvx) then vvx else 0.0
     local base_vy = if ok_vv and finite(vvy) then vvy else 0.0
     if has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") then
@@ -1610,7 +1617,7 @@ local function eject_vehicle_occupants(veh: string, me: string)
                 local s_ry = if fok > 0.5 then ry * side else 0.0
                 local okp, ox, oy, oz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", occ, true)
                 if okp and finite(ox) and has_native("ENTITY::SET_ENTITY_COORDS_NO_OFFSET") then
-                    pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b->", occ, ox + s_rx * 2.1, oy + s_ry * 2.1, oz + 0.35, false, false, false)
+                    pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", occ, ox + s_rx * 2.1, oy + s_ry * 2.1, oz + 0.35, false, false, false, 0.0)
                 end
                 if has_native("PED::SET_PED_CAN_RAGDOLL") then
                     pcall(vise.native.call, "PED::SET_PED_CAN_RAGDOLL", "h,b->", occ, true)
@@ -1630,16 +1637,51 @@ local function eject_vehicle_occupants(veh: string, me: string)
     toast(if ejected > 0 then string.format("Force-Ejected %d!", ejected) else "All Doors Opened!")
 end
 
-local function stop_rc_drive(me: string)
-    if STATE.rc_veh ~= "" and entity_exists(STATE.rc_veh) then
+local function stop_rc_drive(_me: string)
+    if STATE.rc_veh ~= "" and street:matches(STATE.rc_veh, STATE.rc_model) then
         claim_vehicle_control(STATE.rc_veh, false)
     end
     STATE.rc_veh = ""
+    STATE.rc_model = ""
     STATE.rc_speed = 0.0
     STATE.rc_steer = 0.0
-    if vise.native.handle_valid(me) and has_native("ENTITY::FREEZE_ENTITY_POSITION") then
-        pcall(vise.native.call, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", me, false)
+end
+
+local function release_actions()
+    for _, entry in ipairs(STATE.shocked_peds) do
+        if entry.phase == "down" and entry.handle ~= STATE.owner and street:matches(entry.handle, entry.model)
+            and not entity_is_dead(entry.handle) and has_native("PED::_REMOVE_KNOCKED_OUT_STATE") then
+            pcall(vise.native.call, "PED::_REMOVE_KNOCKED_OUT_STATE", "h->", entry.handle)
+        end
     end
+    table.clear(STATE.shocked_peds)
+    if STATE.rc_veh ~= "" then stop_rc_drive("") end
+    stop_spinout()
+    STATE.crypto_drain=nil
+    STATE.target=nil
+    STATE.rc_wait_b_release = false
+    STATE.b_consumed_rc = false
+    STATE.rc_exit_block_until = 0
+    table.clear(STATE.peers)
+    table.clear(STATE.cached_atms)
+    street:reset()
+end
+
+local function release_links()
+    release_actions()
+    STATE.owner = ""
+    STATE.active=false
+    STATE.waink_latched=false
+    STATE.waink_hook_active=false
+    STATE.lt_locked=false
+    STATE.dpad_hold=0
+    STATE.dpad_triggered=false
+    STATE.last_target_handle=""
+    STATE.ped_attr_count = 0
+    STATE.profile_count = 0
+    table.clear(STATE.ped_attr_cache)
+    table.clear(STATE.profiles)
+    table.clear(STATE.nearby_ped_handles)
 end
 
 local function tick_rc_drive(step: number, me: string)
@@ -1647,7 +1689,7 @@ local function tick_rc_drive(step: number, me: string)
     if veh == "" then
         return
     end
-    if not entity_exists(veh) then
+    if not street:matches(veh, STATE.rc_model) then
         stop_rc_drive(me)
         toast("RC Link Lost")
         return
@@ -1777,16 +1819,25 @@ local function handle_actions(_step: number, me: string)
 
     if key_just_pressed("F10") then
         STATE.enabled = not STATE.enabled
+        if not STATE.enabled then release_actions() end
         STATE.hack_menu_open = false
         toast(if STATE.enabled then "vcOS ONLINE" else "vcOS STANDBY")
         return
     end
 
-    if not STATE.enabled or STATE.rc_veh ~= "" or t == nil then
+    if not STATE.enabled or STATE.rc_veh ~= "" or t == nil or not entity_exists(t.handle) or t.dist > CFG.scan_radius then
         return
     end
 
+    if street.view or (t.kind == "ped" and not CFG.hack_peds) or (t.kind == "vehicle" and not CFG.hack_veh) then return end
     if t.kind == "ped" then
+        if t.handle == me or not street:matches(t.handle,t.model) then
+            -- A streamed-out actor can leave a cached model under a reused handle.
+            STATE.ped_attr_cache[t.handle] = nil
+            STATE.profiles[t.handle] = nil
+            STATE.target = nil
+            return
+        end
         if pad_just_pressed("A") or key_just_pressed("ENTER") then
             -- Guard against re-shocking while already shocked (prevents jerking KO loop)
             local already_shocked = false
@@ -1807,18 +1858,6 @@ local function handle_actions(_step: number, me: string)
                 local ok, err = pcall(vise.native.call, "PED::SET_PED_CAN_RAGDOLL", "h,b->", t.handle, true)
                 note_native_err("PED::SET_PED_CAN_RAGDOLL", ok, err)
             end
-            if has_native("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE") then
-                local ok, err = pcall(
-                    vise.native.call,
-                    "AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE",
-                    "h,str,str,i32->",
-                    t.handle,
-                    "GENERIC_SHOCKED_HIGH",
-                    "SPEECH_PARAMS_FORCE_SHOUTED",
-                    0
-                )
-                note_native_err("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", ok, err)
-            end
             if has_native("AUDIO::PLAY_PAIN") then
                 local ok, err = pcall(vise.native.call, "AUDIO::PLAY_PAIN", "h,i32,f32,b->", t.handle, 8, 1.0, false)
                 note_native_err("AUDIO::PLAY_PAIN", ok, err)
@@ -1833,6 +1872,7 @@ local function handle_actions(_step: number, me: string)
             end
             table.insert(STATE.shocked_peds, {
                 handle = t.handle,
+                model = t.model or "",
                 start_t = STATE.clock,
                 wake_at = STATE.clock + 6.0,
                 phase = "down",
@@ -1848,9 +1888,10 @@ local function handle_actions(_step: number, me: string)
                 toast(string.format("Skim cooldown: %ds", rem))
             elseif ped_is_crypto(t.handle) then
                 if STATE.crypto_drain == nil or STATE.crypto_drain.handle ~= t.handle then
-                    local reward = 600 + (hash_str(t.handle .. ":amt") % 1900)
+                    local reward = skim_reward(t.handle)
                     STATE.crypto_drain = {
                         handle = t.handle,
+                        model = t.model or "",
                         name = t.display_name,
                         start_t = STATE.clock,
                         duration = 6.0,
@@ -1861,20 +1902,16 @@ local function handle_actions(_step: number, me: string)
                     log(string.format("hack: crypto_start ped=%s reward=$%d", t.display_name, reward))
                 end
             else
-                local cap = math.max(CFG.skim_cap, 50)
-                local amt = 40 + (hash_str(t.handle) % (cap - 24))
-                local added = false
-                if has_native("VISE::_ADD_CASH") then
-                    local ok, res = pcall(vise.native.call, "VISE::_ADD_CASH", "u32,i64->i64", FLEECA_WALLET_BUCKET, amt)
-                    note_native_err("VISE::_ADD_CASH", ok, res)
-                    added = ok
-                end
-                if added then
+                local amt = skim_reward(t.handle)
+                local paid, why = street:credit(amt)
+                if paid > 0 then
+                    street:earn("ped"..t.handle,15)
                     STATE.skim_cd_until = STATE.clock + 10.0
                     -- Single clean top-right +$XX popup only (no duplicate toast)
                     play_sfx("generic.mp3")
-                    show_cash_popup(amt)
-                    log(string.format("hack: skim ped=%s amt=$%d", t.display_name, amt))
+                    log(string.format("hack: skim amt=$%d", paid))
+                else
+                    toast(why)
                 end
             end
         elseif pad_just_pressed("Y") or key_just_pressed("Q") then
@@ -1886,7 +1923,7 @@ local function handle_actions(_step: number, me: string)
             STATE.panic_cd_until = STATE.clock + 10.0
             -- Panic / Flee: clear scenario/phone task, drop weapon/phone, scream, and sprint away
             if has_native("PED::IS_PED_RUNNING_MOBILE_PHONE_TASK") and has_native("MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED") then
-                local okp, on_phone = pcall(vise.native.call, "PED::IS_PED_RUNNING_MOBILE_PHONE_TASK", "h->b", t.handle)
+                local okp, on_phone = pcall(vise.native.call, "PED::IS_PED_RUNNING_MOBILE_PHONE_TASK", "h,b->b", t.handle, false)
                 note_native_err("PED::IS_PED_RUNNING_MOBILE_PHONE_TASK", okp, on_phone)
                 if okp and on_phone == true then
                     pcall(vise.native.call, "MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED", "h->", t.handle)
@@ -1919,7 +1956,7 @@ local function handle_actions(_step: number, me: string)
             for _, cand in ipairs(STATE.nearby_ped_handles) do
                 if cand ~= t.handle and cand ~= me and entity_exists(cand) and not entity_is_dead(cand) then
                     local okc, fx, fy, fz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", cand, true)
-                    if okc and finite(fx) then
+                    if okc and finite(fx) and finite(fy) and finite(fz) then
                         local d = math.sqrt((fx - t.x) ^ 2 + (fy - t.y) ^ 2 + (fz - t.z) ^ 2)
                         if d < best_fd and d > 0.3 then
                             best_fd = d
@@ -1927,18 +1964,6 @@ local function handle_actions(_step: number, me: string)
                         end
                     end
                 end
-            end
-            if has_native("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE") then
-                local ok, err = pcall(
-                    vise.native.call,
-                    "AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE",
-                    "h,str,str,i32->",
-                    t.handle,
-                    "GENERIC_FRIGHTENED_HIGH",
-                    "SPEECH_PARAMS_FORCE_SHOUTED",
-                    0
-                )
-                note_native_err("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", ok, err)
             end
             if has_native("AUDIO::PLAY_PAIN") then
                 local ok, err = pcall(vise.native.call, "AUDIO::PLAY_PAIN", "h,i32,f32,b->", t.handle, 8, 1.0, false)
@@ -1948,9 +1973,7 @@ local function handle_actions(_step: number, me: string)
             if has_native("PED::SET_PED_ALERTNESS") then
                 pcall(vise.native.call, "PED::SET_PED_ALERTNESS", "h,i32->", t.handle, 3)
             end
-            if has_native("TASK::TASK_SMART_FLEE_PED") then
-                pcall(vise.native.call, "TASK::TASK_SMART_FLEE_PED", "h,h,f32,i32,b,b->", t.handle, fear_src, 120.0, -1, false, false)
-            elseif has_native("TASK::TASK_FLEE_PED") then
+            if has_native("TASK::TASK_FLEE_PED") then
                 local ok, err = pcall(vise.native.call, "TASK::TASK_FLEE_PED", "h,h,i32,u64->", t.handle, fear_src, 0, "0x0000000000000000")
                 note_native_err("TASK::TASK_FLEE_PED", ok, err)
             end
@@ -1967,14 +1990,24 @@ local function handle_actions(_step: number, me: string)
             toast("Panic / Flee!")
         end
     elseif t.kind == "vehicle" then
+        -- A streamed-out vehicle handle may be reassigned. Do not drive,
+        -- eject from, or release control on a different model.
+        if not t.model or t.model == "0X0000000000000000" or not street:matches(t.handle, t.model) then
+            STATE.target = nil
+            return
+        end
+        if STATE.spinout and (pad_just_pressed("A") or key_just_pressed("ENTER") or pad_just_pressed("Y") or key_just_pressed("Q")) then
+            stop_spinout()
+        end
         if pad_just_pressed("A") or key_just_pressed("ENTER") then
             STATE.rc_veh = t.handle
+            STATE.rc_model = t.model
             STATE.rc_speed = 0.0
             STATE.rc_steer = 0.0
             claim_vehicle_control(t.handle, true)
             play_sfx("generic.mp3")
             log(string.format("veh_link: rc_start dist=%.1fm", t.dist))
-            toast("RC Drive Active — [RT/LT] Gas/Rev  [B] Disconnect")
+            toast("RC Drive Active   /   [RT/LT] Gas/Rev  [B] Disconnect")
         elseif pad_just_pressed("X") or key_just_pressed("E") then
             eject_vehicle_occupants(t.handle, me)
         elseif pad_just_pressed("Y") or key_just_pressed("Q") then
@@ -1985,45 +2018,10 @@ local function handle_actions(_step: number, me: string)
             end
             -- Randomise spin-out direction cleanly between left (-1) and right (+1)
             local dir = if (math.floor(STATE.clock * 1000) + hash_str(t.handle)) % 2 == 0 then 1.0 else -1.0
-            STATE.spinout = { veh = t.handle, elapsed = 0.0, duration = 2.6, dir = dir, speed = 0.0 }
+            STATE.spinout = { veh = t.handle, model = t.model, elapsed = 0.0, duration = 2.6, dir = dir, speed = 0.0 }
             play_sfx("generic.mp3")
             log(string.format("veh_link: spin_out_start dir=%.0f dist=%.1fm", dir, t.dist))
             toast(if dir > 0 then "Spin Out (Right)!" else "Spin Out (Left)!")
-        end
-    elseif t.kind == "atm" then
-        if pad_just_pressed("A") or key_just_pressed("ENTER") then
-            -- Sparks/burst FX + spawn physical cash bundles spraying out + wallet payout
-            if has_native("FIRE::ADD_EXPLOSION") then
-                local ok, err = pcall(vise.native.call, "FIRE::ADD_EXPLOSION", "v3,i32,f32,b,b,f32->", t.x, t.y, t.z + 0.65, 22, 0.35, true, false, 0.15)
-                note_native_err("FIRE::ADD_EXPLOSION", ok, err)
-            end
-            if has_native("VISE::_CREATE_OBJECT") then
-                for i = 1, 6 do
-                    local prop = CASH_PROP_MODELS[((i - 1) % #CASH_PROP_MODELS) + 1]
-                    if prop ~= "" then
-                        local ang = (i - 1) * (math.pi * 2 / 6)
-                        local ox = t.x + math.cos(ang) * 0.45
-                        local oy = t.y + math.sin(ang) * 0.45
-                        local oz = t.z + 0.75 + (i % 3) * 0.18
-                        local ok, res = pcall(vise.native.call, "VISE::_CREATE_OBJECT", "u64,v3,b->i32", prop, ox, oy, oz, true)
-                        note_native_err("VISE::_CREATE_OBJECT", ok, res)
-                    end
-                end
-            end
-            play_sfx("atm.mp3")
-            local jackpot = 500 + (hash_str(t.handle .. tostring(math.floor(STATE.clock))) % 1500)
-            if has_native("VISE::_ADD_CASH") then
-                local ok, res = pcall(vise.native.call, "VISE::_ADD_CASH", "u32,i64->i64", FLEECA_WALLET_BUCKET, jackpot)
-                note_native_err("VISE::_ADD_CASH", ok, res)
-                if ok then
-                    show_cash_popup(jackpot)
-                    log(string.format("atm: jackpot=$%d", jackpot))
-                    toast(string.format("ATM Jackpot! +$%d", jackpot))
-                    return
-                end
-            end
-            log("atm: jackpot_fx")
-            toast("ATM Jackpotted!")
         end
     end
 end
@@ -2053,7 +2051,7 @@ local function emit_hud_payload(is_active: boolean)
         return
     end
 
-    local t = STATE.target
+    local t = if street.panel or street.challenge then nil else STATE.target
     local toast_s = if STATE.clock < STATE.toast_until then clean(STATE.toast_text) else ""
     local cash_s = if STATE.clock < STATE.cash_popup_until then clean(STATE.cash_popup_text) else ""
     local dbg = string.format("vcOS [F8/F9] st=%d p=%d e=%d v=%d a=%d cone=%d",
@@ -2073,7 +2071,7 @@ local function emit_hud_payload(is_active: boolean)
         local elapsed = STATE.clock - cd.start_t
         crypto_pct_s = tostring(clamp_int(math.floor((elapsed / cd.duration) * 100), 1, 99))
         local okc, cx, cy, cz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", cd.handle, true)
-        if okc and finite(cx) then
+        if okc and type(cx) == "number" and type(cy) == "number" and type(cz) == "number" and finite(cx) and finite(cy) and finite(cz) then
             local rpts: { string } = {}
             local rad = 6.5
             for i = 0, 19 do
@@ -2089,11 +2087,13 @@ local function emit_hud_payload(is_active: boolean)
 
     local fields: { string }
     if t ~= nil then
-        local hon, hsx, hsy = project(t.x, t.y, t.z + 0.55)
+        local hon, hsx, hsy, span, details = street:head(t)
         if not hon then hsx, hsy = t.sx, t.sy end
         local fact_out = if STATE.rc_veh ~= "" then "RC DRIVE ACTIVE" else t.fact
         local prompts_out = if STATE.rc_veh ~= "" then "RC_BANNER:Vehicle" else t.prompts
-        if STATE.rc_veh == "" and t.kind == "ped" then
+        if street.view then
+            prompts_out = "CCTV   /   Read only"
+        elseif STATE.rc_veh == "" and t.kind == "ped" then
             local skim_rem = math.max(0.0, (STATE.skim_cd_until or 0.0) - STATE.clock)
             local panic_rem = math.max(0.0, (STATE.panic_cd_until or 0.0) - STATE.clock)
             if skim_rem > 0.05 or panic_rem > 0.05 then
@@ -2129,6 +2129,7 @@ local function emit_hud_payload(is_active: boolean)
             ring_s,
             in_game_s,
             tostring(math.floor(CFG.ui_scale or 100)),
+            string.format("%.5f",span), clean(details), if street.view then "1" else "0",
         }
     else
         fields = {
@@ -2156,7 +2157,7 @@ local function emit_hud_payload(is_active: boolean)
 end
 
 vise.on_tick(function(dt: number)
-    local step = if type(dt) == "number" and dt > 0 then dt else (1.0 / 60.0)
+    local step = if finite(dt) and dt > 0 then math.min(dt,0.1) else (1.0 / 60.0)
     STATE.clock += step
     STATE.cfg_accum += step
     STATE.diag_accum += step
@@ -2169,19 +2170,8 @@ vise.on_tick(function(dt: number)
     end
 
     if not CFG.master_enabled then
-        if STATE.rc_veh ~= "" then
-            claim_vehicle_control(STATE.rc_veh, false)
-            STATE.rc_veh = ""
-            STATE.rc_speed = 0.0
-            STATE.rc_steer = 0.0
-        end
-        if STATE.spinout ~= nil then
-            claim_vehicle_control(STATE.spinout.veh, false)
-            STATE.spinout = nil
-        end
-        STATE.active = false
-        STATE.target = nil
-        STATE.peers = {}
+        if STATE.in_game or STATE.active or STATE.owner ~= "" then release_links() end
+        STATE.in_game = false
         if STATE.was_active or STATE.inactive_emit_accum >= 1.0 then
             STATE.was_active = false
             STATE.inactive_emit_accum = 0.0
@@ -2190,7 +2180,12 @@ vise.on_tick(function(dt: number)
         return
     end
 
-    if not (vise and vise.native and vise.native.available and vise.native.available()) then
+    if not vise.native.available() then
+        if STATE.in_game or STATE.active or STATE.owner ~= "" then
+            release_links()
+            STATE.in_game = false
+            emit_hud_payload(false)
+        end
         return
     end
 
@@ -2199,6 +2194,7 @@ vise.on_tick(function(dt: number)
     local ok_me, me = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
     note_native_err("PLAYER::PLAYER_PED_ID", ok_me, me)
     if not ok_me or not vise.native.handle_valid(me) then
+        if STATE.in_game or STATE.active or STATE.owner ~= "" then release_links() end
         STATE.in_game = false
         if STATE.was_active or STATE.inactive_emit_accum >= 0.5 then
             STATE.was_active = false
@@ -2210,27 +2206,26 @@ vise.on_tick(function(dt: number)
 
     local ok_pos, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
     note_native_err("ENTITY::GET_ENTITY_COORDS", ok_pos, px)
-    local is_paused = false
-    if has_native("HUD::IS_PAUSE_MENU_ACTIVE") then
-        local ok_pm, pm = pcall(vise.native.call, "HUD::IS_PAUSE_MENU_ACTIVE", "->b")
-        if ok_pm and pm == true then is_paused = true end
-    elseif has_native("UI::IS_PAUSE_MENU_ACTIVE") then
-        local ok_pm, pm = pcall(vise.native.call, "UI::IS_PAUSE_MENU_ACTIVE", "->b")
-        if ok_pm and pm == true then is_paused = true end
-    end
-    local in_world = (not is_paused) and ok_pos and finite(px) and finite(py) and (px * px + py * py) > 1.0
+    local _, paused = pcall(vise.native.call,"MISC::_GET_PAUSE_STATE_FLAGS","->b")
+    local _, switching = pcall(vise.native.call,"STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS","->b")
+    local in_world = paused ~= true and switching ~= true and ok_pos and finite(px) and finite(py)
+        and finite(pz) and (px * px + py * py) > 1.0 and not entity_is_dead(me)
     STATE.in_game = in_world
 
-    tick_shocked_peds()
 
     if not in_world then
+        if paused == true then
+            street:cancel()
+            street:stopFX()
+            street.ops:stopAlarm()
+        else
+            release_links()
+        end
+        STATE.crypto_drain = nil
         if STATE.rc_veh ~= "" then
             stop_rc_drive(me)
         end
-        if STATE.spinout ~= nil then
-            claim_vehicle_control(STATE.spinout.veh, false)
-            STATE.spinout = nil
-        end
+        stop_spinout()
         STATE.active = false
         STATE.target = nil
         STATE.peers = {}
@@ -2241,6 +2236,14 @@ vise.on_tick(function(dt: number)
         end
         return
     end
+
+    if STATE.owner ~= "" and STATE.owner ~= me then release_links() end
+    STATE.owner = me
+    tick_shocked_peds()
+    local player = {x=px,y=py,z=pz}
+    street:world(step,me,player)
+    if not CFG.hack_atm and (street.view or street.challenge) then street:cancel() end
+    if not CFG.hack_peds then STATE.crypto_drain = nil end
 
     -- F8/F9 hotkeys disabled by default so they never hijack Vodka's FPS hotkey.
     if STATE.hotkeys_enabled then
@@ -2253,18 +2256,28 @@ vise.on_tick(function(dt: number)
         end
     end
 
-    if pad_is_down("DPAD_UP") then
+    -- Ctrl + Up provides a direct keyboard scanner on foot. Ignore D-pad
+    -- navigation owned by another VISE phone overlay, including FruitBowl.
+    local pad_up = pad_is_down("DPAD_UP")
+    local keyboard_open = not STATE.active and key_is_down("CTRL") and key_is_down("UP")
+    local phone_busy = (pad_up or keyboard_open or STATE.active or STATE.waink_hook_active) and phone_overlay_busy()
+    if phone_busy then
+        STATE.waink_latched = false
+        STATE.waink_hook_active = false
+        STATE.dpad_hold = 0.0
+        STATE.dpad_triggered = false
+    elseif not street:busy() and (pad_up or keyboard_open) then
         STATE.dpad_hold += step
         -- Match GTA VI's native WAiNK hold duration (~0.35s) so vcOS activates right with WAiNK
         if STATE.dpad_hold >= 0.35 and not STATE.dpad_triggered then
             STATE.dpad_triggered = true
             STATE.waink_latched = true
             STATE.saw_phone_active_in_waink = false
-            toast("vcOS WAiNK: ONLINE")
+            toast(if keyboard_open then "vcOS scanner online" else "vcOS WAiNK: ONLINE")
         end
     else
         -- Short tap (< 0.30s) opens/toggles the normal phone, NEVER WAiNK -> ensure vcOS is OFF
-        if STATE.dpad_hold > 0.01 and STATE.dpad_hold < 0.30 and not STATE.dpad_triggered then
+        if not street:busy() and STATE.dpad_hold > 0.01 and STATE.dpad_hold < 0.30 and not STATE.dpad_triggered then
             STATE.waink_latched = false
             STATE.waink_hook_active = false
         end
@@ -2277,7 +2290,11 @@ vise.on_tick(function(dt: number)
     local _ = is_waink_state(me)
 
     if STATE.waink_latched or STATE.waink_hook_active then
-        if STATE.b_consumed_rc then
+        if street:busy() and (pad_just_pressed("B") or key_just_pressed("BACKSPACE")) then
+            street:cancel()
+            STATE.rc_wait_b_release = true
+            STATE.rc_exit_block_until = STATE.clock + 0.30
+        elseif STATE.b_consumed_rc then
             STATE.b_consumed_rc = false
         elseif STATE.rc_veh == "" and STATE.clock >= STATE.rc_exit_block_until and (pad_just_pressed("B") or key_just_pressed("BACKSPACE")) then
             STATE.waink_latched = false
@@ -2285,7 +2302,7 @@ vise.on_tick(function(dt: number)
             STATE.hack_menu_open = false
             toast("vcOS WAiNK: OFF")
         elseif has_native("PED::IS_PED_IN_ANY_VEHICLE") then
-            local okv, in_v = pcall(vise.native.call, "PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", me, false)
+            local okv, in_v = pcall(vise.native.call, "PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", me, false, false, false)
             note_native_err("PED::IS_PED_IN_ANY_VEHICLE", okv, in_v)
             if okv and in_v == true then
                 if STATE.rc_veh ~= "" then
@@ -2299,7 +2316,7 @@ vise.on_tick(function(dt: number)
         end
     end
 
-    STATE.active = STATE.manual_override or STATE.waink_latched or STATE.waink_hook_active
+    STATE.active = not phone_busy and (STATE.manual_override or STATE.waink_latched or STATE.waink_hook_active)
     if STATE.active ~= STATE.was_active then
         if STATE.active then
             play_sfx("waink_open.mp3")
@@ -2312,13 +2329,11 @@ vise.on_tick(function(dt: number)
     end
 
     if not STATE.active then
+        street:cancel()
         if STATE.rc_veh ~= "" then
             stop_rc_drive(me)
         end
-        if STATE.spinout ~= nil then
-            claim_vehicle_control(STATE.spinout.veh, false)
-            STATE.spinout = nil
-        end
+        stop_spinout()
         STATE.target = nil
         STATE.peers = {}
         STATE.lt_locked = false
@@ -2333,7 +2348,8 @@ vise.on_tick(function(dt: number)
     end
 
     STATE.was_active = true
-    STATE.lt_locked = pad_axis("LT") > 0.35 and STATE.rc_veh == ""
+    local focusHeld = (pad_axis("LT") > 0.35 or key_is_down("TAB")) and STATE.rc_veh == ""
+    STATE.lt_locked = focusHeld and not street:busy()
 
     if STATE.rc_wait_b_release then
         if pad_is_down("B") or key_is_down("BACKSPACE") then
@@ -2351,7 +2367,7 @@ vise.on_tick(function(dt: number)
         pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, 0xCEFD9220, true) -- enter vehicle (Y)
         pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, 0xB2F377E8, true) -- melee/kick (X)
         pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, 0x07CE1E61, true) -- attack
-        if STATE.rc_veh ~= "" or STATE.rc_wait_b_release or STATE.clock < STATE.rc_exit_block_until then
+        if STATE.rc_veh ~= "" or street:busy() or STATE.rc_wait_b_release or STATE.clock < STATE.rc_exit_block_until then
             local b_hashes = {
                 0x156F7119, -- INPUT_FRONTEND_CANCEL
                 0x3B102E31, -- INPUT_CELLPHONE_CANCEL
@@ -2365,12 +2381,23 @@ vise.on_tick(function(dt: number)
         end
     end
 
+    -- Read the physical pad through VISE while a modal owns these inputs.
+    -- A board move must not trigger a short phone tap or change phone apps.
+    if street:busy() and has_native("PAD::DISABLE_CONTROL_ACTION") then
+        for _,key in ipairs({"UP","LEFT","RIGHT","DOWN","SELECT"}) do
+            local hash = vise.joaat("INPUT_CELLPHONE_"..key)
+            pcall(vise.native.call,"PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,hash,true)
+            pcall(vise.native.call,"PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",2,hash,true)
+        end
+    end
+    if street.view and has_native("PAD::DISABLE_CONTROL_ACTION") then
+        for _,control in ipairs({"INPUT_MOVE_LR","INPUT_MOVE_UD","INPUT_LOOK_LR","INPUT_LOOK_UD"}) do
+            pcall(vise.native.call,"PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,vise.joaat(control),true)
+        end
+    end
     tick_rc_drive(step, me)
     tick_spinout(step)
-
-    local ok_pos, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
-    note_native_err("ENTITY::GET_ENTITY_COORDS", ok_pos, px)
-    if ok_pos and finite(px) then
+    do
         tick_crypto_drain(px, py, pz)
         update_phone_anchor(me, px, py, pz)
         if STATE.target ~= nil then
@@ -2382,8 +2409,8 @@ vise.on_tick(function(dt: number)
             else
                 local okc, ex, ey, ez = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", t_cur.handle, true)
                 note_native_err("ENTITY::GET_ENTITY_COORDS", okc, ex)
-                if okc and finite(ex) then
-                    local z_off = if t_cur.kind == "atm" then 0.55 elseif t_cur.kind == "vehicle" then 0.25 else 0.08
+                if okc and finite(ex) and finite(ey) and finite(ez) then
+                    local z_off = if t_cur.kind == "atm" then 0.55 elseif t_cur.kind == "vehicle" then 0.25 elseif t_cur.kind == "cctv" then 0 else 0.08
                     local on_s, sx, sy = project(ex, ey, ez + z_off)
                     if on_s then
                         t_cur.x, t_cur.y, t_cur.z = ex, ey, ez
@@ -2397,7 +2424,7 @@ vise.on_tick(function(dt: number)
         for _, p in ipairs(STATE.peers) do
             if entity_exists(p.handle) then
                 local okp, pex, pey, pez = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", p.handle, true)
-                if okp and finite(pex) then
+                if okp and type(pez) == "number" and finite(pex) and finite(pey) and finite(pez) then
                     local on_p, psx, psy = project(pex, pey, pez + p.z_off)
                     if on_p then
                         p.sx, p.sy = psx, psy
@@ -2406,13 +2433,25 @@ vise.on_tick(function(dt: number)
             end
         end
         STATE.scan_accum += step
-        if STATE.enabled and STATE.scan_accum >= 0.09 and STATE.rc_veh == "" then
+        if STATE.enabled and STATE.scan_accum >= 0.09 and STATE.rc_veh == "" and not street.panel and not street.challenge then
             STATE.scan_accum = 0.0
             find_target(me, px, py, pz)
         end
     end
 
-    handle_actions(step, me)
+    local handled = false
+    if STATE.enabled and STATE.rc_veh == "" and STATE.clock >= STATE.rc_exit_block_until and not STATE.crypto_drain and not key_just_pressed("F10") then
+        handled = street:input(step,me,player,STATE.target,CFG.scan_radius)
+    end
+    if not handled and (not street:busy() or key_just_pressed("F10")) and STATE.clock >= STATE.rc_exit_block_until then
+        handle_actions(step, me)
+    end
+    street.ops:focusTick(focusHeld and STATE.enabled, STATE.target, me, CFG.scan_radius)
+    if street.ops.focus and has_native("PAD::DISABLE_CONTROL_ACTION") then
+        for _,control in ipairs({"INPUT_AIM","INPUT_SELECT_WEAPON"}) do
+            pcall(vise.native.call,"PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,vise.joaat(control),true)
+        end
+    end
     -- Re-check B right after tick_rc_drive so disconnecting RC never stows WAiNK on the same frame
     if STATE.b_consumed_rc then
         STATE.b_consumed_rc = false
@@ -2421,13 +2460,16 @@ vise.on_tick(function(dt: number)
 end)
 
 vise.ui.on_hud(function()
-    if not CFG.master_enabled or not STATE.in_game or not STATE.active then
+    if not CFG.master_enabled or not STATE.in_game then
         return
     end
     local w, h = vise.ui.viewport_size()
     if w <= 0 or h <= 0 then
         return
     end
+
+    street:draw(w,h,STATE.active and STATE.enabled and STATE.rc_veh=="", if STATE.target then STATE.target.kind else nil)
+    if not STATE.active or street.challenge or street.panel or street.overlayUntil > street.clock then return end
 
     -- Toast
     if STATE.clock < STATE.toast_until and STATE.toast_text ~= "" then
@@ -2466,7 +2508,7 @@ vise.ui.on_hud(function()
     vise.ui.draw_line(tx - d, ty, tx, ty - d, 0.20, 0.88, 1.00, 0.95, 1.6)
 
     -- Thin Watch Dogs 2 line with subtle signal noise
-    if CFG.line_enabled and STATE.phone_valid then
+    if not street.view and CFG.line_enabled and STATE.phone_valid then
         local px0, py0 = STATE.phone_sx * w, STATE.phone_sy * h
         local segs = 16
         local lx, ly = px0, py0
@@ -2509,7 +2551,7 @@ vise.ui.on_hud(function()
     vise.ui.draw_text(cx + 12, cy + 81, t.display_age, 0.78, 0.88, 0.98, 1.0)
 
     vise.ui.draw_rect(cx, cy + card_h - 22, card_w, 22, 0.04, 0.11, 0.22, 0.95, 0.0)
-    vise.ui.draw_text(cx + 12, cy + card_h - 18, t.prompts, 1.00, 1.00, 1.00, 1.0)
+    vise.ui.draw_text(cx + 12, cy + card_h - 18, if street.view then "CCTV   /   Read only" else t.prompts, 1.00, 1.00, 1.00, 1.0)
 end)
 
 if type(vise.events) == "table" and type(vise.events.on) == "function" then
@@ -2528,19 +2570,12 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
 end
 
 if type(vise.on_unload) == "function" then
-    pcall(vise.on_unload, function(reason: string)
-        if reason ~= "shutdown" and vise and vise.native and vise.native.available and vise.native.available() then
-            if STATE.rc_veh ~= "" then
-                local ok_me, me = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
-                stop_rc_drive(if ok_me and type(me) == "string" then me else "")
-            end
-            if STATE.spinout ~= nil then
-                claim_vehicle_control(STATE.spinout.veh, false)
-                STATE.spinout = nil
-            end
-        end
+    pcall(vise.on_unload, function(_reason: string)
+        release_links()
+        STATE.in_game = false
+        emit_hud_payload(false)
     end)
 end
 
 sync_config_from_storage()
-log("v4.1 loaded (GET_PED_NEARBY_PEDS, GET_PED_NEARBY_VEHICLES, 64-bit ATM/mannequin hashes, multi-peer HUD)")
+log("1.1.0 loaded | VISE 0.9.10 | Street network")

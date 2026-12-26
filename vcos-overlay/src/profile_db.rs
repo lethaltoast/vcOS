@@ -187,9 +187,6 @@ impl ProfileDb {
                 candidates.push(dir.join("scripts").join("vcos_data"));
             }
         }
-        candidates.push(PathBuf::from(r"C:\Users\Ollie\AppData\Local\AmericasLauncher\sources\vodka\target\release\mods\vcOS\data"));
-        candidates.push(PathBuf::from(r"C:\Users\Ollie\AppData\Local\AmericasLauncher\sources\vodka\target\release\scripts\vcos_data"));
-        candidates.push(PathBuf::from(r"C:\Users\Ollie\.gemini\antigravity\scratch\vcOS\data"));
 
         let data_dir = candidates
             .into_iter()
@@ -297,10 +294,20 @@ mod tests {
     }
 
     #[test]
-    fn loads_real_user_data_files() {
-        let dir = Path::new(r"C:\Users\Ollie\.gemini\antigravity\scratch\vcOS\data");
-        if dir.join("last_names.txt").exists() {
-            let db = ProfileDb::load_from_dir(dir);
+    fn missing_data_uses_deterministic_fallbacks() {
+        let db = ProfileDb::load_from_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("absent").as_path());
+        let p = db.generate(9, 42, false);
+        assert_eq!(p.name, "Kayla Miller");
+        assert_eq!(p.job_line, "Local Resident");
+        assert_eq!(p.fact, "No recent records");
+    }
+
+    #[test]
+    fn loads_packaged_data_files() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payload/scripts/vcos_data");
+        {
+            assert!(dir.join("last_names.txt").exists());
+            let db = ProfileDb::load_from_dir(&dir);
             assert!(db.last_names.len() > 3000);
             assert!(db.female_names.len() > 1000);
             assert!(db.male_names.len() > 800);
@@ -365,8 +372,8 @@ mod tests {
             ("shops_m_mannequin_upper_nohead_short", 0xAF42F835B1358E45u64),
             ("shops_m_mannequin_upper_short", 0xDD012AF692224E08u64),
         ];
-        let dir = Path::new(r"C:\Users\Ollie\.gemini\antigravity\scratch\vcOS\data");
-        let db = ProfileDb::load_from_dir(dir);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payload/scripts/vcos_data");
+        let db = ProfileDb::load_from_dir(&dir);
         for (model, hash) in mannequins {
             assert_eq!(mm3_64(model), hash, "mannequin hash mismatch for {}", model);
             let prof = db.generate(7, hash, false);

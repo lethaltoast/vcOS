@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "lethaltoast.vcos",
   "name": "vcOS",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "author": "lethaltoast",
-  "description": "Watch Dogs Profiler & Hacking OS for GTA VI 1.0.2.1 (Vodka, PengVIn, VIctory-Bogdy, larp-more-better; VISE v0.9.8+) with multi-select runner installer, live ped profiles, covert hacks, RC driving, and 10s Skim/Panic cooldowns.",
+  "description": "Street network for GTA VI 1.0.2.1. Scan pedestrians, link to CCTV, tail Shadow targets, set off vehicle decoys and solve two ATM games for collectible payouts.",
   "game": "gtavi",
   "gameVersion": "1.0.2.1",
   "category": "Gameplay & UI",
   "repository": "https://github.com/lethaltoast/vcOS",
-  "releaseAsset": "vcOS-v1.0.2.zip",
+  "releaseAsset": "vcOS-v1.1.0.zip",
   "installTarget": "vodka-mods",
   "files": [
     "install-vcos.ps1",
@@ -22,18 +22,23 @@
     "branding/vcos_vertical.jpg",
     "branding/vcos_wordmark.jpg",
     "portwatch.json",
-    "README.md"
+    "README.md",
+    "payload/scripts/lib/vcos_network.luau",
+    "payload/scripts/lib/vcos_operations.luau",
+    "payload/scripts/lib/vcos_switchboard.luau",
+    "GAMEPLAY.md"
   ],
   "dependencies": [
     {
       "id": "vise",
       "name": "VISE (VI Script Engine)",
       "required": true,
-      "notes": "Requires VISE v0.9.5+ for Luau native execution and ABI 1.3 event bus."
+      "notes": "Targets VISE 0.9.10 with Luau and scripts/lib on GTA VI 1.0.2.1.",
+      "version": ">=0.9.10"
     }
   ],
   "postInstall": {
     "installerScript": "install-vcos.ps1",
-    "description": "Installs vcos.luau, vcos-overlay.asi, profile data lists, and SFX into your Vodka release directory."
+    "description": "Installs the vcOS scanner and gameplay libraries, Windows overlay, profiles and effects into the selected VISE runner."
   }
 }
