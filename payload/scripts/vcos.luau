@@ -107,6 +107,15 @@ local STATE = {
     hotkeys_enabled = false,
     skim_cd_until = 0.0,
     panic_cd_until = 0.0,
+    shock_cd_until = 0.0,
+    ped_skim_cd = {} :: { [string]: number },
+    dedsec_handle = "",
+    dedsec_name = "",
+    dedsec_kind = "",
+    dedsec_job = "",
+    dedsec_update = "",
+    dedsec_age = 32,
+    dedsec_hack_started = false,
     rc_wait_b_release = false,
     last_phone_state = -999,
     last_phone_mode = -999,
@@ -148,7 +157,7 @@ local STATE = {
     profile_count = 0,
     native_errors = {} :: { [string]: boolean },
     native_error_count = 0,
-    crypto_drain = nil :: { handle: string, name: string, start_t: number, duration: number, reward: number }?,
+    crypto_drain = nil :: { handle: string, name: string, elapsed: number, duration: number, reward: number, oor: boolean }?,
     spinout = nil :: { veh: string, elapsed: number, duration: number, dir: number, speed: number }?,
     nearby_ped_handles = {} :: { string },
     shocked_peds = {} :: { { handle: string, start_t: number, wake_at: number, phase: string, followup_scream: boolean, recover_at: number } },
@@ -156,6 +165,8 @@ local STATE = {
     rc_veh = "",
     rc_speed = 0.0,
     rc_steer = 0.0,
+    rc_attached = false,
+    rc_prev_speed = 0.0,
     rc_exit_block_until = 0.0,
     b_consumed_rc = false,
 }
@@ -459,6 +470,17 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
             vise.log(string.format("[vcOS] live cfg updated: filter=%d peds=%s veh=%s rad=%.0fm scale=%d%%",
                 CFG.scan_filter, tostring(CFG.hack_peds), tostring(CFG.hack_veh), CFG.scan_radius, math.floor(CFG.ui_scale or 100)))
         end
+    end)
+    pcall(vise.events.on, "dedsec:target", function(payload: any)
+        if type(payload) ~= "string" then return end
+        local parts = string.split(payload, "~")
+        STATE.dedsec_handle = parts[1] or ""
+        STATE.dedsec_name = parts[2] or ""
+        STATE.dedsec_kind = parts[3] or ""
+        STATE.dedsec_job = parts[4] or ""
+        STATE.dedsec_update = parts[5] or ""
+        STATE.dedsec_age = tonumber(parts[6] or "") or 32
+        STATE.dedsec_hack_started = (parts[7] == "1")
     end)
 end
 
@@ -1229,19 +1251,21 @@ local function find_target(me: string, px: number, py: number, pz: number)
     end
 end
 
-local function tick_crypto_drain(px: number, py: number, pz: number)
+local function tick_crypto_drain(px: number, py: number, pz: number, dt: number)
     local d = STATE.crypto_drain
     if d == nil then
         return
     end
     if not entity_exists(d.handle) or entity_is_dead(d.handle) then
         STATE.crypto_drain = nil
+        if d.oor then pcall(vise.events.emit, "dedsec:tether", "") end
         toast("Crypto Drain Lost!")
         return
     end
     local okc, ex, ey, ez = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", d.handle, true)
     if not okc or not finite(ex) then
         STATE.crypto_drain = nil
+        if d.oor then pcall(vise.events.emit, "dedsec:tether", "") end
         toast("Crypto Drain Lost!")
         return
     end
@@ -1255,14 +1279,27 @@ local function tick_crypto_drain(px: number, py: number, pz: number)
         local ok2, r2 = pcall(vise.native.call, "PED::IS_PED_FLEEING", "h->b", d.handle)
         if ok2 and r2 == true then aggro = true end
     end
-    if dist > 6.6 or aggro then
+    if aggro or dist > 12.5 then
         STATE.crypto_drain = nil
-        toast(if aggro then "Crypto Drain Aborted (Aggro)!" else "Crypto Drain Out of Range!")
+        if d.oor then pcall(vise.events.emit, "dedsec:tether", "") end
+        toast(if aggro then "Crypto Drain Aborted (Aggro)!" else "Crypto Drain Cancelled (Too Far)")
         return
     end
+    if dist > 6.5 then
+        -- Pause progress while outside the 6.5m circle and highlight ring RED!
+        if not d.oor then
+            d.oor = true
+            pcall(vise.events.emit, "dedsec:tether", "red")
+            toast("Out of range — step back inside circle")
+        end
+        return
+    elseif d.oor then
+        d.oor = false
+        pcall(vise.events.emit, "dedsec:tether", "")
+    end
 
-    local elapsed = STATE.clock - d.start_t
-    if elapsed >= d.duration then
+    d.elapsed += dt
+    if d.elapsed >= d.duration then
         local amt = d.reward
         STATE.crypto_drain = nil
         if has_native("VISE::_ADD_CASH") then
@@ -1271,6 +1308,8 @@ local function tick_crypto_drain(px: number, py: number, pz: number)
             if ok then
                 play_sfx("generic.mp3")
                 show_cash_popup(amt)
+                local fn = string.match(d.name, "^(%S+)") or d.name
+                pcall(vise.events.emit, "vcos:activity", string.format("+$%d|Crypto (%s)", amt, fn))
                 log(string.format("hack: crypto_complete ped=%s amt=$%d", d.name, amt))
                 return
             end
@@ -1631,6 +1670,11 @@ local function eject_vehicle_occupants(veh: string, me: string)
 end
 
 local function stop_rc_drive(me: string)
+    if STATE.rc_attached and vise.native.handle_valid(me) and has_native("ENTITY::DETACH_ENTITY") then
+        pcall(vise.native.call, "ENTITY::DETACH_ENTITY", "h,b,b->", me, true, true)
+    end
+    STATE.rc_attached = false
+    STATE.rc_prev_speed = 0.0
     if STATE.rc_veh ~= "" and entity_exists(STATE.rc_veh) then
         claim_vehicle_control(STATE.rc_veh, false)
     end
@@ -1687,66 +1731,131 @@ local function tick_rc_drive(step: number, me: string)
         end
     end
 
-    -- Smooth front-wheel steering angle interpolation
-    STATE.rc_steer += (lx - STATE.rc_steer) * math.min(1.0, step * 7.5)
-    local steer_bias = -STATE.rc_steer * 0.85
+    -- Pure native driver's-seat control: pass real throttle, brake, and steering straight to GTA VI's vehicle physics!
+    -- Zero fake SET_ENTITY_VELOCITY / SET_ENTITY_ANGULAR_VELOCITY overrides so every car keeps its exact real accel, top speed & turning.
+    STATE.rc_steer += (lx - STATE.rc_steer) * math.min(1.0, step * 8.5)
+    local steer_bias = -STATE.rc_steer
 
     claim_vehicle_control(veh, true)
 
     local on_wheels, v_fwd, v_lat, vz, dfx, dfy, rx, ry, frame_ok = read_vehicle_frame(veh)
 
+    -- Always drive via GTA VI's native TASK_VEHICLE_TEMP_ACTION / _TASK_VEHICLE_TEMP_ACTION_FOR_VEHICLE
+    -- so unmanned vehicles get real engine revs, wheel rotation, suspension & natural turning!
+    -- Coasting (no RT/LT) passes action_id = nil and brake = 0 so the car rolls naturally!
+    -- Speed-damped steering: crisp at low speed, planted & smooth at high speed (never flips the car!)
+    local hs_steer_damp = 1.0 / (1.0 + math.max(0.0, math.abs(v_fwd) - 8.0) * 0.085)
+    local steer_bias = -STATE.rc_steer * hs_steer_damp
+
+    -- Always drive via GTA VI's native TASK_VEHICLE_TEMP_ACTION / _TASK_VEHICLE_TEMP_ACTION_FOR_VEHICLE
+    -- so unmanned vehicles get real engine revs, wheel rotation, suspension & natural turning!
+    -- Coasting (no RT/LT) passes no brake/throttle so the car rolls naturally!
     local action_id: number? = nil
+    local brake_val = 0.0
     if rt > 0.08 then
-        if lx < -0.45 then
-            action_id = 7
-        elseif lx > 0.45 then
-            action_id = 8
-        elseif lx < -0.14 then
-            action_id = 10
-        elseif lx > 0.14 then
-            action_id = 11
+        if math.abs(v_fwd) < 14.0 then
+            if lx < -0.45 then
+                action_id = 7
+            elseif lx > 0.45 then
+                action_id = 8
+            elseif lx < -0.14 then
+                action_id = 10
+            elseif lx > 0.14 then
+                action_id = 11
+            else
+                action_id = 9
+            end
         else
-            action_id = 9
+            -- Gentle steering actions only at high speed so car never snaps or flips
+            if lx < -0.22 then
+                action_id = 10
+            elseif lx > 0.22 then
+                action_id = 11
+            else
+                action_id = 9
+            end
         end
     elseif lt > 0.08 then
-        action_id = if v_fwd > 1.2 then 1 else 3
+        if v_fwd > 1.2 then
+            action_id = 1 -- Brake while rolling forward
+            brake_val = lt
+        elseif lx < -0.18 then
+            action_id = 13 -- Reverse left
+        elseif lx > 0.18 then
+            action_id = 14 -- Reverse right
+        else
+            action_id = 3 -- Reverse straight
+        end
+    elseif v_fwd > 0.8 and math.abs(lx) > 0.14 then
+        -- Keep steering responsive while coasting (no brake, no throttle!)
+        action_id = if lx < 0 then 10 else 11
     end
 
-    apply_vehicle_drive_inputs(veh, rt, lt, steer_bias, false, action_id)
+    -- Vehicle-surf physics: keep player glued when surfing/riding on RC vehicle; eject + HARD ragdoll on crash/impact!
+    if STATE.rc_attached and vise.native.handle_valid(me) then
+        local cur_spd = 0.0
+        if has_native("ENTITY::GET_ENTITY_SPEED") then
+            local oks, sp = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+            if oks and type(sp) == "number" then cur_spd = sp end
+        end
+        local prev_spd = STATE.rc_prev_speed
+        local speed_drop = prev_spd - cur_spd
+        STATE.rc_prev_speed = cur_spd
+        local hard_crash = speed_drop >= 6.5
+        if hard_crash then
+            if has_native("ENTITY::DETACH_ENTITY") then
+                pcall(vise.native.call, "ENTITY::DETACH_ENTITY", "h,b,b->", me, true, true)
+            end
+            STATE.rc_attached = false
+            -- Enter ragdoll FIRST, then fling forward with strong impact momentum!
+            if has_native("PED::SET_PED_TO_RAGDOLL") then
+                pcall(vise.native.call, "PED::SET_PED_TO_RAGDOLL", "h,i32,i32,i32,b,b,b->", me, 2600, 2600, 0, false, false, false)
+            end
+            local fling = math.clamp(prev_spd * 1.15, 9.0, 26.0)
+            if has_native("ENTITY::SET_ENTITY_VELOCITY") then
+                pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", me, dfx * fling, dfy * fling, 6.2)
+            end
+            if has_native("ENTITY::APPLY_FORCE_TO_ENTITY") then
+                pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",
+                    me, 1, dfx * fling * 0.65, dfy * fling * 0.65, 5.0, 0.0, 0.0, 0.0, 0, false, true, true, false, true)
+            end
+            log(string.format("RC surf crash eject! prev_spd=%.1f drop=%.1f fling=%.1f", prev_spd, speed_drop, fling))
+        end
+    end
 
-    -- Speed-coupled Ackermann/tire physics assist ONLY while rolling on wheels (zero stationary yaw!)
+    apply_vehicle_drive_inputs(veh, rt, brake_val, steer_bias, false, action_id)
+
+    -- Light additive throttle, faster reverse, and coasting/reverse steering assist!
     if frame_ok > 0.5 and on_wheels then
-        if rt > 0.08 then
-            local accel = if v_fwd < 0.0 then 24.0 else 15.0
-            v_fwd = math.min(24.0, v_fwd + rt * accel * step)
-        elseif lt > 0.08 then
-            if v_fwd > 0.8 then
-                v_fwd = math.max(0.0, v_fwd - lt * 22.0 * step)
-            else
-                v_fwd = math.max(-10.0, v_fwd - lt * 12.0 * step)
+        if has_native("ENTITY::SET_ENTITY_VELOCITY") then
+            local new_fwd = v_fwd
+            if rt > 0.08 then
+                local max_spd = 46.0
+                if has_native("VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED") then
+                    local okm, ms = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED", "h->f32", veh)
+                    if okm and type(ms) == "number" and ms > 10.0 then
+                        max_spd = math.clamp(ms * 1.1, 28.0, 68.0)
+                    end
+                end
+                if new_fwd < max_spd then
+                    local boost = math.clamp(max_spd / 7.5, 4.2, 8.5)
+                    new_fwd = math.min(max_spd, new_fwd + rt * boost * step)
+                    pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", veh, dfx * new_fwd + rx * v_lat, dfy * new_fwd + ry * v_lat, vz)
+                end
+            elseif lt > 0.08 and v_fwd <= 1.2 then
+                local max_rev = -15.5
+                if new_fwd > max_rev then
+                    new_fwd = math.max(max_rev, new_fwd - lt * 10.5 * step)
+                    pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", veh, dfx * new_fwd + rx * v_lat, dfy * new_fwd + ry * v_lat, vz)
+                end
             end
+            STATE.rc_speed = new_fwd
         else
-            v_fwd = v_fwd * math.exp(-0.9 * step)
-            if math.abs(v_fwd) < 0.05 then
-                v_fwd = 0.0
-            end
+            STATE.rc_speed = v_fwd
         end
 
-        v_lat = v_lat * math.exp(-6.5 * step)
-
-        if (rt > 0.08 or lt > 0.08 or math.abs(v_fwd) > 0.12 or math.abs(v_lat) > 0.12) and has_native("ENTITY::SET_ENTITY_VELOCITY") then
-            pcall(
-                vise.native.call,
-                "ENTITY::SET_ENTITY_VELOCITY",
-                "h,v3->",
-                veh,
-                dfx * v_fwd + rx * v_lat,
-                dfy * v_fwd + ry * v_lat,
-                vz
-            )
-        end
-
-        if has_native("ENTITY::SET_ENTITY_ANGULAR_VELOCITY") then
+        -- Allow crisp turning while coasting or reversing (strongly damped at high speed)
+        if (rt <= 0.08 or v_fwd < -0.4) and math.abs(v_fwd) >= 0.6 and math.abs(STATE.rc_steer) > 0.06 and has_native("ENTITY::SET_ENTITY_ANGULAR_VELOCITY") then
             local wx, wy, wz = 0.0, 0.0, 0.0
             if has_native("ENTITY::GET_ENTITY_ROTATION_VELOCITY") then
                 local okw, rwx, rwy, rwz = pcall(vise.native.call, "ENTITY::GET_ENTITY_ROTATION_VELOCITY", "h->v3", veh)
@@ -1754,20 +1863,13 @@ local function tick_rc_drive(step: number, me: string)
                     wx, wy, wz = rwx, rwy, rwz
                 end
             end
-            if math.abs(v_fwd) >= 0.8 and math.abs(STATE.rc_steer) > 0.04 then
-                local steer_rad = -STATE.rc_steer * 0.46
-                local omega_z = (v_fwd / 2.85) * math.tan(steer_rad)
-                if omega_z > 2.8 then
-                    omega_z = 2.8
-                elseif omega_z < -2.8 then
-                    omega_z = -2.8
-                end
-                pcall(vise.native.call, "ENTITY::SET_ENTITY_ANGULAR_VELOCITY", "h,v3->", veh, wx, wy, omega_z)
-            elseif math.abs(v_fwd) < 0.8 and math.abs(wz) > 0.02 then
-                pcall(vise.native.call, "ENTITY::SET_ENTITY_ANGULAR_VELOCITY", "h,v3->", veh, wx, wy, 0.0)
-            end
+            local hi_damp = 1.0 / (1.0 + math.abs(v_fwd) * 0.055)
+            local steer_rad = -STATE.rc_steer * 0.24 * hi_damp
+            local target_wz = math.clamp((v_fwd / 3.3) * math.tan(steer_rad), -1.05, 1.05)
+            local blended_wz = wz + (target_wz - wz) * math.min(1.0, step * 6.0)
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_ANGULAR_VELOCITY", "h,v3->", veh, wx, wy, blended_wz)
         end
-
+    else
         STATE.rc_speed = v_fwd
     end
 end
@@ -1788,6 +1890,11 @@ local function handle_actions(_step: number, me: string)
 
     if t.kind == "ped" then
         if pad_just_pressed("A") or key_just_pressed("ENTER") then
+            if STATE.clock < (STATE.shock_cd_until or 0.0) then
+                local rem = math.ceil((STATE.shock_cd_until or 0.0) - STATE.clock)
+                toast(string.format("Shock cooldown: %ds", rem))
+                return
+            end
             -- Guard against re-shocking while already shocked (prevents jerking KO loop)
             local already_shocked = false
             for _, entry in ipairs(STATE.shocked_peds) do
@@ -1799,6 +1906,7 @@ local function handle_actions(_step: number, me: string)
             if already_shocked then
                 return
             end
+            STATE.shock_cd_until = STATE.clock + 8.0
             -- Shock Phone: clear stale KO state, scream, 6.0s floor hold + smooth clamber-up recovery
             if has_native("PED::_REMOVE_KNOCKED_OUT_STATE") then
                 pcall(vise.native.call, "PED::_REMOVE_KNOCKED_OUT_STATE", "h->", t.handle)
@@ -1840,23 +1948,43 @@ local function handle_actions(_step: number, me: string)
                 recover_at = 0.0,
             })
             play_sfx("shock.mp3")
+            local fn = string.match(t.display_name, "^(%S+)") or t.display_name
+            pcall(vise.events.emit, "vcos:activity", "shock|Shocked " .. fn .. "'s phone")
             log(string.format("hack: shock_phone ped=%s", t.display_name))
             toast("Shock Phone!")
         elseif pad_just_pressed("X") or key_just_pressed("E") then
-            if STATE.clock < (STATE.skim_cd_until or 0.0) then
-                local rem = math.ceil((STATE.skim_cd_until or 0.0) - STATE.clock)
-                toast(string.format("Skim cooldown: %ds", rem))
-            elseif ped_is_crypto(t.handle) then
+            -- ZeroDay Contract manual [X] Hack replaces Skim Cash / Crypto on contract targets!
+            if STATE.dedsec_handle ~= "" and t.handle == STATE.dedsec_handle and (STATE.dedsec_kind == "cred_heist" or STATE.dedsec_kind == "tail_track") then
+                if not STATE.dedsec_hack_started then
+                    STATE.dedsec_hack_started = true
+                    play_sfx("generic.mp3")
+                    pcall(vise.events.emit, "dedsec:hack_start", t.handle)
+                    log("ZeroDay manual [X] hack triggered on " .. STATE.dedsec_name)
+                end
+                return
+            end
+            -- Per-ped 60s skim cooldown (switching to a different ped is instant!)
+            -- Never start or apply cooldown if out of range!
+            local is_crypto = ped_is_crypto(t.handle)
+            local req_range = if is_crypto then 6.5 else 10.0
+            local ped_cd = STATE.ped_skim_cd[t.handle] or 0.0
+            if t.dist > req_range then
+                toast(string.format("Too far to skim (need <= %.0fm)", req_range))
+            elseif STATE.clock < ped_cd then
+                local rem = math.ceil(ped_cd - STATE.clock)
+                toast(string.format("Already skimmed (%ds)", rem))
+            elseif is_crypto then
                 if STATE.crypto_drain == nil or STATE.crypto_drain.handle ~= t.handle then
                     local reward = 600 + (hash_str(t.handle .. ":amt") % 1900)
                     STATE.crypto_drain = {
                         handle = t.handle,
                         name = t.display_name,
-                        start_t = STATE.clock,
+                        elapsed = 0.0,
                         duration = 6.0,
                         reward = reward,
+                        oor = false,
                     }
-                    STATE.skim_cd_until = STATE.clock + 10.0
+                    STATE.ped_skim_cd[t.handle] = STATE.clock + 60.0
                     play_sfx("generic.mp3")
                     log(string.format("hack: crypto_start ped=%s reward=$%d", t.display_name, reward))
                 end
@@ -1870,10 +1998,12 @@ local function handle_actions(_step: number, me: string)
                     added = ok
                 end
                 if added then
-                    STATE.skim_cd_until = STATE.clock + 10.0
+                    STATE.ped_skim_cd[t.handle] = STATE.clock + 60.0
                     -- Single clean top-right +$XX popup only (no duplicate toast)
                     play_sfx("generic.mp3")
                     show_cash_popup(amt)
+                    local fn = string.match(t.display_name, "^(%S+)") or t.display_name
+                    pcall(vise.events.emit, "vcos:activity", string.format("+$%d|Skim (%s)", amt, fn))
                     log(string.format("hack: skim ped=%s amt=$%d", t.display_name, amt))
                 end
             end
@@ -1971,12 +2101,54 @@ local function handle_actions(_step: number, me: string)
             STATE.rc_veh = t.handle
             STATE.rc_speed = 0.0
             STATE.rc_steer = 0.0
+            STATE.rc_attached = false
+            STATE.rc_prev_speed = 0.0
             claim_vehicle_control(t.handle, true)
+            -- If player is standing/crouched ON or touching the vehicle (e.g. pickup bed or roof), attach for smooth RC surfing!
+            if has_native("ENTITY::ATTACH_ENTITY_TO_ENTITY") and has_native("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS") then
+                local okp, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
+                local okv, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", t.handle, true)
+                if okp and okv and finite(px) and finite(vx) then
+                    local touching = false
+                    if has_native("ENTITY::IS_ENTITY_TOUCHING_ENTITY") then
+                        local okt, tch = pcall(vise.native.call, "ENTITY::IS_ENTITY_TOUCHING_ENTITY", "h,h->b", me, t.handle)
+                        touching = okt and tch == true
+                    end
+                    local dx, dy = px - vx, py - vy
+                    local on_top = (dx * dx + dy * dy) <= (2.3 * 2.3) and pz > (vz + 0.35) and pz < (vz + 2.8)
+                    if touching or on_top then
+                        local oko, ox, oy, oz = pcall(vise.native.call, "ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS", "h,v3->v3", t.handle, px, py, pz)
+                        if oko and finite(ox) and finite(oy) and finite(oz) then
+                            -- Preserve player's current facing direction instead of snapping forward!
+                            local rel_hdg = 0.0
+                            if has_native("ENTITY::GET_ENTITY_HEADING") then
+                                local ok1, ph = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEADING", "h->f32", me)
+                                local ok2, vh = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEADING", "h->f32", t.handle)
+                                if ok1 and ok2 and finite(ph) and finite(vh) then
+                                    rel_hdg = ph - vh
+                                end
+                            end
+                            local oka = pcall(vise.native.call, "ENTITY::ATTACH_ENTITY_TO_ENTITY", "h,h,i32,v3,v3,b,b,b,b,i32,b->",
+                                me, t.handle, 0, ox, oy, oz, 0.0, 0.0, rel_hdg, false, true, true, true, 2, true)
+                            if oka then
+                                STATE.rc_attached = true
+                                log(string.format("RC surf attached (touch=%s top=%s hdg=%.1f) at (%.2f, %.2f, %.2f)", tostring(touching), tostring(on_top), rel_hdg, ox, oy, oz))
+                            end
+                        end
+                    end
+                end
+            end
             play_sfx("generic.mp3")
+            if STATE.dedsec_handle ~= "" and t.handle == STATE.dedsec_handle then
+                pcall(vise.events.emit, "dedsec:veh_sabotaged", t.handle)
+            end
             log(string.format("veh_link: rc_start dist=%.1fm", t.dist))
             toast("RC Drive Active — [RT/LT] Gas/Rev  [B] Disconnect")
         elseif pad_just_pressed("X") or key_just_pressed("E") then
             eject_vehicle_occupants(t.handle, me)
+            if STATE.dedsec_handle ~= "" and t.handle == STATE.dedsec_handle then
+                pcall(vise.events.emit, "dedsec:veh_sabotaged", t.handle)
+            end
         elseif pad_just_pressed("Y") or key_just_pressed("Q") then
             -- Smooth natural acceleration & fishtail spin-out using real steering & velocity
             claim_vehicle_control(t.handle, true)
@@ -1987,6 +2159,9 @@ local function handle_actions(_step: number, me: string)
             local dir = if (math.floor(STATE.clock * 1000) + hash_str(t.handle)) % 2 == 0 then 1.0 else -1.0
             STATE.spinout = { veh = t.handle, elapsed = 0.0, duration = 2.6, dir = dir, speed = 0.0 }
             play_sfx("generic.mp3")
+            if STATE.dedsec_handle ~= "" and t.handle == STATE.dedsec_handle then
+                pcall(vise.events.emit, "dedsec:veh_sabotaged", t.handle)
+            end
             log(string.format("veh_link: spin_out_start dir=%.0f dist=%.1fm", dir, t.dist))
             toast(if dir > 0 then "Spin Out (Right)!" else "Spin Out (Left)!")
         end
@@ -2070,8 +2245,10 @@ local function emit_hud_payload(is_active: boolean)
     local ring_s = ""
     local cd = STATE.crypto_drain
     if cd ~= nil and entity_exists(cd.handle) then
-        local elapsed = STATE.clock - cd.start_t
-        crypto_pct_s = tostring(clamp_int(math.floor((elapsed / cd.duration) * 100), 1, 99))
+        -- Only attach the hack progress bar/percentage to the actual hacked target's card!
+        if t ~= nil and t.handle == cd.handle then
+            crypto_pct_s = tostring(clamp_int(math.floor((cd.elapsed / cd.duration) * 100), 1, 99))
+        end
         local okc, cx, cy, cz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", cd.handle, true)
         if okc and finite(cx) then
             local rpts: { string } = {}
@@ -2085,19 +2262,50 @@ local function emit_hud_payload(is_active: boolean)
             end
             ring_s = table.concat(rpts, ";")
         end
+    elseif STATE.dedsec_hack_started and STATE.dedsec_handle ~= "" and entity_exists(STATE.dedsec_handle) then
+        -- ZeroDay Credential Breach 16m Blue/Red AOE ring around target!
+        local okc, cx, cy, cz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", STATE.dedsec_handle, true)
+        if okc and finite(cx) then
+            local rpts: { string } = {}
+            local rad = 16.0
+            for i = 0, 27 do
+                local ang = (i / 28) * math.pi * 2
+                local on, rsx, rsy = project(cx + math.cos(ang) * rad, cy + math.sin(ang) * rad, cz - 0.85)
+                if on then
+                    table.insert(rpts, string.format("%.3f,%.3f", rsx, rsy))
+                end
+            end
+            ring_s = table.concat(rpts, ";")
+        end
     end
 
     local fields: { string }
     if t ~= nil then
         local hon, hsx, hsy = project(t.x, t.y, t.z + 0.55)
         if not hon then hsx, hsy = t.sx, t.sy end
+        local name_out = t.name
         local fact_out = if STATE.rc_veh ~= "" then "RC DRIVE ACTIVE" else t.fact
+        local job_out = t.job_line
+        local age_out = t.age_line
         local prompts_out = if STATE.rc_veh ~= "" then "RC_BANNER:Vehicle" else t.prompts
+        local is_zd_target = STATE.dedsec_handle ~= "" and t.handle == STATE.dedsec_handle
+        if is_zd_target and STATE.rc_veh == "" then
+            name_out = STATE.dedsec_name
+            fact_out = if STATE.dedsec_update ~= "" then STATE.dedsec_update else "Fokk Surveillance Asset"
+            job_out = if STATE.dedsec_job ~= "" then STATE.dedsec_job else "ZeroDay Target"
+            age_out = if STATE.dedsec_age > 0 then string.format("Age: %d  |  %dm", STATE.dedsec_age, math.floor(t.dist)) else string.format("%dm", math.floor(t.dist))
+            if t.kind == "ped" and STATE.dedsec_kind == "cred_heist" then
+                local x_lbl = if STATE.dedsec_hack_started then "Hacking..." else "Hack Credentials"
+                prompts_out = string.format("[A] Shock Phone  |  [X] %s  |  [Y] Panic / Flee", x_lbl)
+            end
+            prompts_out = prompts_out .. "|CONTRACT_TARGET"
+        end
         if STATE.rc_veh == "" and t.kind == "ped" then
-            local skim_rem = math.max(0.0, (STATE.skim_cd_until or 0.0) - STATE.clock)
+            local shock_rem = math.max(0.0, (STATE.shock_cd_until or 0.0) - STATE.clock)
+            local skim_rem = if is_zd_target then 0.0 else math.max(0.0, (STATE.ped_skim_cd[t.handle] or 0.0) - STATE.clock)
             local panic_rem = math.max(0.0, (STATE.panic_cd_until or 0.0) - STATE.clock)
-            if skim_rem > 0.05 or panic_rem > 0.05 then
-                prompts_out = string.format("%s|CD:X=%.2f/10.0,Y=%.2f/10.0", prompts_out, skim_rem, panic_rem)
+            if shock_rem > 0.05 or skim_rem > 0.05 or panic_rem > 0.05 then
+                prompts_out = string.format("%s|CD:A=%.2f/8.0,X=%.2f/60.0,Y=%.2f/10.0", prompts_out, shock_rem, skim_rem, panic_rem)
             end
         end
         fields = {
@@ -2114,11 +2322,11 @@ local function emit_hud_payload(is_active: boolean)
             string.format("%.4f", hsx),
             string.format("%.4f", hsy),
             tostring(hash_str(t.handle)),
-            clean(t.name),
+            clean(name_out),
             clean(t.initials),
             clean(fact_out),
-            clean(t.job_line),
-            clean(t.age_line),
+            clean(job_out),
+            clean(age_out),
             clean(prompts_out),
             toast_s,
             if STATE.debug_on then "1" else "0",
@@ -2371,7 +2579,7 @@ vise.on_tick(function(dt: number)
     local ok_pos, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
     note_native_err("ENTITY::GET_ENTITY_COORDS", ok_pos, px)
     if ok_pos and finite(px) then
-        tick_crypto_drain(px, py, pz)
+        tick_crypto_drain(px, py, pz, step)
         update_phone_anchor(me, px, py, pz)
         if STATE.target ~= nil then
             local t_cur = STATE.target
@@ -2420,97 +2628,7 @@ vise.on_tick(function(dt: number)
     emit_hud_payload(true)
 end)
 
-vise.ui.on_hud(function()
-    if not CFG.master_enabled or not STATE.in_game or not STATE.active then
-        return
-    end
-    local w, h = vise.ui.viewport_size()
-    if w <= 0 or h <= 0 then
-        return
-    end
-
-    -- Toast
-    if STATE.clock < STATE.toast_until and STATE.toast_text ~= "" then
-        local tw = #STATE.toast_text * 7.2 + 22
-        local tx = (w - tw) * 0.5
-        vise.ui.draw_rect(tx, 26, tw, 24, 0.05, 0.16, 0.34, 0.92, 4.0)
-        vise.ui.draw_text(tx + 11, 31, STATE.toast_text, 0.96, 0.98, 1.00, 1.0)
-    end
-
-    if not STATE.enabled then
-        return
-    end
-
-    -- Subtle cyan/blue peer profiler diamonds for all other on-screen scanned entities
-    for _, p in ipairs(STATE.peers) do
-        local px_s, py_s = p.sx * w, p.sy * h
-        local pd = 6
-        vise.ui.draw_line(px_s, py_s - pd, px_s + pd, py_s, 0.18, 0.82, 0.98, 0.78, 1.2)
-        vise.ui.draw_line(px_s + pd, py_s, px_s, py_s + pd, 0.18, 0.82, 0.98, 0.78, 1.2)
-        vise.ui.draw_line(px_s, py_s + pd, px_s - pd, py_s, 0.18, 0.82, 0.98, 0.78, 1.2)
-        vise.ui.draw_line(px_s - pd, py_s, px_s, py_s - pd, 0.18, 0.82, 0.98, 0.78, 1.2)
-    end
-
-    local t = STATE.target
-    if t == nil then
-        return
-    end
-
-    local tx, ty = t.sx * w, t.sy * h
-
-    -- Subtle WD2 target diamond
-    local d = if STATE.lt_locked then 11 else 9
-    vise.ui.draw_line(tx, ty - d, tx + d, ty, 0.20, 0.88, 1.00, 0.95, 1.6)
-    vise.ui.draw_line(tx + d, ty, tx, ty + d, 0.20, 0.88, 1.00, 0.95, 1.6)
-    vise.ui.draw_line(tx, ty + d, tx - d, ty, 0.20, 0.88, 1.00, 0.95, 1.6)
-    vise.ui.draw_line(tx - d, ty, tx, ty - d, 0.20, 0.88, 1.00, 0.95, 1.6)
-
-    -- Thin Watch Dogs 2 line with subtle signal noise
-    if CFG.line_enabled and STATE.phone_valid then
-        local px0, py0 = STATE.phone_sx * w, STATE.phone_sy * h
-        local segs = 16
-        local lx, ly = px0, py0
-        for i = 1, segs do
-            local f = i / segs
-            local nx = px0 + (tx - px0) * f
-            local ny = py0 + (ty - py0) * f
-            if i < segs then
-                local env = math.sin(f * math.pi)
-                nx += math.sin(STATE.clock * 38.0 + i * 5.7) * 1.3 * env
-                ny += math.cos(STATE.clock * 31.0 + i * 4.3) * 1.3 * env
-            end
-            vise.ui.draw_line(lx, ly, nx, ny, 0.88, 0.96, 1.00, 0.55, 1.0)
-            lx, ly = nx, ny
-        end
-    end
-
-    -- Non-overlapping Blue Watch Dogs Profiler Card cleanly left or right of target diamond
-    local card_w, card_h = 336, 120
-    local gap = 48
-    local cx = tx + gap
-    if cx + card_w > w - 48 then
-        cx = tx - gap - card_w
-    end
-    cx = math.min(math.max(cx, 24), w - card_w - 48)
-    local cy = math.min(math.max(ty - card_h * 0.5, 48), h - card_h - 48)
-
-    -- Deep profiler blue body + bright cobalt blue header + cyan left accent + white text
-    vise.ui.draw_rect(cx, cy, card_w, card_h, 0.06, 0.17, 0.32, 0.92, 3.0)
-    vise.ui.draw_rect(cx, cy, card_w, 58, 0.08, 0.42, 0.78, 0.96, 3.0)
-    vise.ui.draw_rect(cx, cy, 3, card_h, 0.15, 0.85, 0.96, 1.0, 0.0)
-
-    vise.ui.draw_rect(cx + 10, cy + 8, 44, 44, 0.04, 0.11, 0.22, 0.96, 2.0)
-    vise.ui.draw_text(cx + 24, cy + 23, t.display_initials, 0.95, 0.98, 1.00, 1.0)
-
-    vise.ui.draw_text(cx + 64, cy + 9, t.display_name, 1.00, 1.00, 1.00, 1.0)
-    vise.ui.draw_text(cx + 64, cy + 29, string.upper(t.display_fact), 0.94, 0.97, 1.00, 1.0)
-
-    vise.ui.draw_text(cx + 12, cy + 65, t.display_job, 0.95, 0.97, 1.00, 1.0)
-    vise.ui.draw_text(cx + 12, cy + 81, t.display_age, 0.78, 0.88, 0.98, 1.0)
-
-    vise.ui.draw_rect(cx, cy + card_h - 22, card_w, 22, 0.04, 0.11, 0.22, 0.95, 0.0)
-    vise.ui.draw_text(cx + 12, cy + card_h - 18, t.prompts, 1.00, 1.00, 1.00, 1.0)
-end)
+-- (Legacy vise.ui.on_hud duplicate blue box removed; vcos-overlay.asi renders the sole crisp HUD)
 
 if type(vise.events) == "table" and type(vise.events.on) == "function" then
     pcall(vise.events.on, "vcos:waink", function(payload: any)

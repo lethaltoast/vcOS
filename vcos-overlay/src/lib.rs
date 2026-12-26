@@ -1,9 +1,7 @@
-//! vcos-overlay.asi — Frame-Gen-Safe External Transparent Win32 Overlay for vcOS (GTA VI / VISE)
+//! vcOS profiler for VISE 0.9.10 on Windows x64.
 //!
-//! Draws the Watch Dogs 2 Profiler HUD (blue profiler card, bold fact, thin white noisy signal line,
-//! target diamond, live 1-slot head snapshot crop, right-edge status indicator) on a click-through
-//! WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE window that tracks the
-//! game window. Zero DX12 swapchain hooks -> DLSS-G / XeSS-FG / Streamline stay 100% ON!
+//! A click-through layered window follows the focused game client. The HUD
+//! does not attach to the swap chain. Live portrait crops are opt-in.
 
 mod profile_db;
 
@@ -19,7 +17,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, S
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, Ellipse, FillRect, GdiFlush, LineTo, MoveToEx,
-    SelectObject, SetBkMode, SetTextColor,
+    SelectObject, SetBkMode, SetTextColor, GetStockObject, SYSTEM_FONT,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
     DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
     DT_VCENTER, DT_WORDBREAK, FONT_QUALITY, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HGDIOBJ,
@@ -28,7 +26,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
     GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PeekMessageW, RegisterClassW,
     SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
     HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
@@ -37,6 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const VISE_OK: i32 = 0;
+const MAX_EVENT_BYTES: usize = 16 * 1024;
 
 // Watch Dogs 1 Profiler Theme (Win32 COLORREF is 0x00BBGGRR)
 const CARD_BODY_COLOR: u32 = 0x001E1B18;   // dark translucent slate RGB(24, 27, 30)
@@ -69,8 +68,8 @@ impl ViseStrView {
             len: s.len(),
         }
     }
-    unsafe fn as_str<'a>(&self) -> &'a str {
-        if self.data.is_null() || self.len == 0 {
+    unsafe fn as_str(&self) -> &str {
+        if self.data.is_null() || self.len == 0 || self.len > MAX_EVENT_BYTES {
             return "";
         }
         let slice = std::slice::from_raw_parts(self.data as *const u8, self.len);
@@ -125,7 +124,7 @@ pub struct ViseHostApiV1 {
         ) -> i32,
     >,
     pub unsubscribe_event: Option<unsafe extern "C" fn(*mut c_void, ViseHandle) -> i32>,
-    pub emit_event: *const c_void,
+    pub emit_event: Option<unsafe extern "C" fn(*mut c_void, ViseStrView, ViseStrView, u32) -> i32>,
 }
 
 #[derive(Clone, Default)]
@@ -142,6 +141,10 @@ struct HudState {
     ty: f32,
     head_sx: f32,
     head_sy: f32,
+    head_span: f32,
+    is_ped: bool,
+    remote: bool,
+    detail: String,
     target_id: String,
     name: String,
     initials: String,
@@ -177,6 +180,10 @@ static HUD_STATE: Mutex<HudState> = Mutex::new(HudState {
     ty: 0.5,
     head_sx: 0.5,
     head_sy: 0.5,
+    head_span: 0.0,
+    is_ped: false,
+    remote: false,
+    detail: String::new(),
     target_id: String::new(),
     name: String::new(),
     initials: String::new(),
@@ -199,6 +206,9 @@ static HUD_STATE: Mutex<HudState> = Mutex::new(HudState {
     updated_at: None,
 });
 
+static PAINTED: AtomicBool = AtomicBool::new(false);
+static OVERLAY: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+static SOUNDS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static SUB_HANDLE: Mutex<ViseHandle> = Mutex::new(ViseHandle {
     id: 0,
@@ -223,7 +233,8 @@ fn get_profile_db() -> &'static profile_db::ProfileDb {
 }
 
 fn parse_finite_coord(s: &str) -> Option<f32> {
-    s.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+    // Luau permits a small overscan margin during target transitions.
+    s.trim().parse::<f32>().ok().filter(|v| (-0.05..=1.05).contains(v))
 }
 
 fn compute_debug_bar_width(dbg_len: usize, w: i32) -> Option<i32> {
@@ -241,10 +252,10 @@ fn compute_debug_bar_width(dbg_len: usize, w: i32) -> Option<i32> {
 fn parse_hud_payload(raw: &str, st: &mut HudState) -> bool {
     // VISE ABI 1.3 JSON-serializes string payloads with surrounding quotes: "\"1~1~...\""
     let trimmed = raw.trim().trim_matches('"');
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || raw.len() > MAX_EVENT_BYTES {
         return false;
     }
-    let parts: Vec<&str> = trimmed.split('~').collect();
+    let parts: Vec<&str> = trimmed.split('~').take(31).collect();
     if parts.len() < 22 {
         return false;
     }
@@ -274,8 +285,22 @@ fn parse_hud_payload(raw: &str, st: &mut HudState) -> bool {
         st.tx = tx_opt.unwrap_or(0.5);
         st.ty = ty_opt.unwrap_or(0.5);
     }
-    st.head_sx = parse_finite_coord(parts[10]).unwrap_or(st.tx);
-    st.head_sy = parse_finite_coord(parts[11]).unwrap_or(st.ty);
+    let head_x = parse_finite_coord(parts[10]);
+    let head_y = parse_finite_coord(parts[11]);
+    st.head_sx = head_x.unwrap_or(st.tx);
+    st.head_sy = head_y.unwrap_or(st.ty);
+    st.is_ped = parts[13].starts_with("PED:");
+    st.head_span = if st.is_ped && head_x.is_some() && head_y.is_some() {
+        parts.get(28).and_then(|s| parse_finite_coord(s)).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    st.detail = parts.get(29).unwrap_or(&"").chars().take(48).collect();
+    st.remote = parts.get(30) == Some(&"1");
+    if st.remote {
+        st.line_on = false;
+        st.lt_locked = false;
+    }
     st.target_id.clear();
     st.target_id.push_str(parts[12]);
 
@@ -316,9 +341,12 @@ fn parse_hud_payload(raw: &str, st: &mut HudState) -> bool {
         st.job_line.push_str(parts[16]);
         st.age_line.clear();
         st.age_line.push_str(parts[17]);
-        st.profile_category = if st.name.contains("VEHICLE") {
+        let name_upper = st.name.to_ascii_uppercase();
+        st.profile_category = if name_upper.contains("VEHICLE") || name_upper.contains("TELEMETRY UNIT") {
             "Vehicle".to_string()
-        } else if st.name.contains("ATM") {
+        } else if name_upper.starts_with("CCTV") {
+            "CCTV".to_string()
+        } else if name_upper.contains("ATM") {
             "ATM".to_string()
         } else {
             "Entity".to_string()
@@ -353,15 +381,9 @@ fn parse_hud_payload(raw: &str, st: &mut HudState) -> bool {
             if cols.next().is_some() {
                 continue;
             }
-            let Ok(sx) = sx_s.trim().parse::<f32>() else {
+            let (Some(sx), Some(sy)) = (parse_finite_coord(sx_s), parse_finite_coord(sy_s)) else {
                 continue;
             };
-            let Ok(sy) = sy_s.trim().parse::<f32>() else {
-                continue;
-            };
-            if !sx.is_finite() || !sy.is_finite() {
-                continue;
-            }
             let Some(kind) = kind_s.trim().chars().next() else {
                 continue;
             };
@@ -381,10 +403,8 @@ fn parse_hud_payload(raw: &str, st: &mut HudState) -> bool {
             }
             let mut cols = entry.split(',');
             let (Some(sx_s), Some(sy_s)) = (cols.next(), cols.next()) else { continue };
-            if let (Ok(sx), Ok(sy)) = (sx_s.parse::<f32>(), sy_s.parse::<f32>()) {
-                if sx.is_finite() && sy.is_finite() {
-                    st.crypto_ring.push((sx, sy));
-                }
+            if let (Some(sx), Some(sy)) = (parse_finite_coord(sx_s), parse_finite_coord(sy_s)) {
+                st.crypto_ring.push((sx, sy));
             }
         }
     }
@@ -486,6 +506,17 @@ unsafe extern "C" fn on_vcos_hud_event(
     };
     if let Some(st) = transition_snap {
         log_hud_transitions(&st);
+        // Confirm actual paints on the script thread. If the overlay stops,
+        // Luau resumes its in-game fallback automatically after two seconds.
+        if PAINTED.swap(false, Ordering::AcqRel) {
+            let ptr = *HOST_PTR.lock().unwrap_or_else(|e| e.into_inner());
+            if ptr != 0 {
+                let h = &*(ptr as *const ViseHostApiV1);
+                if let Some(emit) = h.emit_event {
+                    emit(h.ctx,ViseStrView::from_static("vcos:renderer"),ViseStrView::from_static("true"),0);
+                }
+            }
+        }
     }
 }
 
@@ -493,49 +524,36 @@ fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
-struct FindGameCtx {
-    overlay: HWND,
-    found: HWND,
-}
-
-unsafe extern "system" fn find_game_window_cb(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
-    let ctx = &mut *(lparam.0 as *mut FindGameCtx);
-    if hwnd == ctx.overlay || !IsWindowVisible(hwnd).as_bool() {
-        return true.into();
-    }
-    let ex_style = windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
-        hwnd,
-        windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
-    ) as u32;
-    // Skip any layered/transparent overlay windows (including vise-menu's overlay)
-    if (ex_style & WS_EX_TRANSPARENT.0) != 0 || (ex_style & WS_EX_LAYERED.0) != 0 {
-        return true.into();
-    }
-    let mut pid: u32 = 0;
-    GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if pid == GetCurrentProcessId() {
-        let mut r = RECT::default();
-        if GetClientRect(hwnd, &mut r).is_ok() && (r.right - r.left) >= 640 && (r.bottom - r.top) >= 360 {
-            ctx.found = hwnd;
-            return false.into();
-        }
-    }
-    true.into()
-}
-
-fn find_game_window(overlay_hwnd: HWND) -> Option<HWND> {
-    let mut ctx = FindGameCtx {
-        overlay: overlay_hwnd,
-        found: HWND(std::ptr::null_mut()),
-    };
+// Only the foreground game window qualifies. Avoid enumerating unrelated
+// windows each frame or leaving a stale layer visible after a focus change.
+fn find_game_window(overlay: HWND) -> Option<HWND> {
     unsafe {
-        let _ = EnumWindows(Some(find_game_window_cb), LPARAM(&mut ctx as *mut FindGameCtx as isize));
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() || hwnd == overlay || !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+        {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != GetCurrentProcessId() {
+            return None;
+        }
+        let ex_style = windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+            hwnd, windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
+        ) as u32;
+        (ex_style & (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) == 0).then_some(hwnd)
     }
-    if !ctx.found.0.is_null() {
-        Some(ctx.found)
-    } else {
-        None
+}
+
+// DIB offsets use i32 rows and columns. Reject impossible or oversized client
+// rectangles before allocating a bitmap or computing its pixel count.
+fn surface_len(w: i32, h: i32) -> Option<usize> {
+    if !(640..=32768).contains(&w) || !(360..=16384).contains(&h) {
+        return None;
     }
+    let len = w.checked_mul(h)?;
+    (len <= 64 * 1024 * 1024).then_some(len as usize)
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -645,9 +663,11 @@ fn draw_gamepad_badge(
         let d = (17.0 * sc).round() as i32;
         let top_off = (2.0 * sc).round() as i32;
         let on_cd = cd_rem > 0.05 && cd_tot > 0.0;
-        let circle_rgb = if on_cd { 0x00A6A6A6 } else { 0x00F6F6F6 };
+        let is_crypto = label.contains("Crypto");
+        let is_mission = label.contains("Hack Credentials") || label.contains("Tap Signal") || label.contains("Hacking");
+        let circle_rgb = if on_cd { 0x00A6A6A6 } else if is_mission { 0x00FFCC33 } else if is_crypto { 0x0028D0FF } else { 0x00F6F6F6 };
         let letter_rgb = if on_cd { 0x00303030 } else { 0x00141414 };
-        let text_rgb = if on_cd { 0x00969696 } else { 0x00FFFFFF };
+        let text_rgb = if on_cd { 0x00969696 } else if is_mission { 0x00FFCC33 } else if is_crypto { 0x0028D0FF } else { 0x00FFFFFF };
 
         let br = CreateSolidBrush(COLORREF(circle_rgb));
         let pen = CreatePen(PS_SOLID, (2.0 * sc).round().max(1.0) as i32, COLORREF(0x00181818));
@@ -725,6 +745,7 @@ fn fill_rect_rgb(hdc: windows::Win32::Graphics::Gdi::HDC, x: i32, y: i32, w: i32
 }
 
 /// Set premultiplied alpha on every pixel inside a solid rectangle in the 32-bit DIB
+#[allow(clippy::too_many_arguments)] // DIB geometry, affected rectangle and opacity.
 unsafe fn fix_alpha_rect(bits: *mut u32, stride_w: i32, h: i32, rx: i32, ry: i32, rw: i32, rh: i32, alpha: u8) {
     if rw <= 0 || rh <= 0 || stride_w <= 0 || h <= 0 {
         return;
@@ -1147,7 +1168,7 @@ fn parse_prompt_rows(prompts: &str, crypto_pct: u8) -> Vec<(&'static str, String
             if let Some((btn, vals)) = tok.split_once('=') {
                 if let Some((rem_s, tot_s)) = vals.split_once('/') {
                     if let (Ok(rem), Ok(tot)) = (rem_s.trim().parse::<f32>(), tot_s.trim().parse::<f32>()) {
-                        if rem > 0.05 && tot > 0.0 {
+                        if rem > 0.05 && rem <= tot && tot <= 3600.0 {
                             cd_map.insert(btn.trim(), (rem, tot));
                         }
                     }
@@ -1170,7 +1191,13 @@ fn parse_prompt_rows(prompts: &str, crypto_pct: u8) -> Vec<(&'static str, String
         rows.push(with_cd("B", "Disconnect RC"));
     } else if prompts.contains("Shock") {
         rows.push(with_cd("A", "Shock Phone"));
-        let skim_lbl = if prompts.contains("Skim Crypto") {
+        let skim_lbl = if prompts.contains("Hacking...") {
+            "Hacking..."
+        } else if prompts.contains("Hack Credentials") {
+            "Hack Credentials"
+        } else if prompts.contains("Tap Signal") {
+            "Tap Signal"
+        } else if prompts.contains("Skim Crypto") {
             if crypto_pct > 0 { "Draining Crypto" } else { "Skim Crypto" }
         } else {
             "Skim Cash"
@@ -1181,6 +1208,13 @@ fn parse_prompt_rows(prompts: &str, crypto_pct: u8) -> Vec<(&'static str, String
         rows.push(with_cd("A", "RC Drive"));
         rows.push(with_cd("X", "Eject All"));
         rows.push(with_cd("Y", "Spin Out"));
+    } else if prompts.contains("View CCTV") {
+        rows.push(with_cd("A", "View CCTV"));
+    } else if prompts.contains("Hack ATM") {
+        rows.push(with_cd("A", "Hack ATM"));
+        if prompts.contains("Switchboard") {
+            rows.push(with_cd("X", "Switchboard 2x"));
+        }
     } else if prompts.contains("Jackpot") {
         rows.push(with_cd("A", "Jackpot ATM"));
     }
@@ -1207,12 +1241,12 @@ unsafe fn render_profile_card(
     let scale = (st.ui_scale as f32 / 100.0).clamp(0.7, 1.5) * res_scale;
     let s = |v: f32| -> i32 { (v * scale).round() as i32 };
     // Compact card layout: for Vehicle Link, drop the top header row and put "VEHICLE LINK" in the white bar
-    let is_veh_compact = st.profile_category == "Vehicle" || st.name == "VEHICLE LINK";
+    let is_veh_compact = st.profile_category == "Vehicle" || st.name.to_ascii_uppercase().contains("VEHICLE") || st.prompts.contains("RC Drive");
     let hdr_h = if is_veh_compact { 0 } else { s(28.0) };
     let fact_h = if is_veh_compact { s(30.0) } else { s(38.0) };
     let foot_h = if is_veh_compact { s(26.0) } else { (card_h - hdr_h - fact_h).max(s(34.0)) };
     let draw_h = hdr_h + fact_h + foot_h;
-    let is_ped = st.profile_category != "Vehicle" && st.profile_category != "ATM";
+    let is_ped = !is_veh_compact && !matches!(st.profile_category.as_str(), "Vehicle" | "ATM" | "CCTV");
     let has_icon = is_ped && !st.target_id.is_empty();
     let icon_sz = if has_icon { s(30.0) } else { 0 };
     let fact_text_x = cx + if has_icon { s(48.0) } else { s(10.0) };
@@ -1221,6 +1255,35 @@ unsafe fn render_profile_card(
     let foot_text_w = card_w - s(16.0);
 
     let bar_w = s(3.0).max(2);
+    // Compact red "CONTRACT TARGET" tab banner flush above top-left of card (not full width!)
+    if st.prompts.contains("CONTRACT_TARGET") {
+        let tag_w = s(134.0).min(card_w - s(24.0));
+        let tag_h = s(19.0);
+        let tag_y = (cy - tag_h - s(2.0)).max(4);
+        fill_rect_rgb(mem_dc, cx, tag_y, tag_w, tag_h, 0x002424CC); // Deep crisp red (BGR)
+        let _ = GdiFlush();
+        fix_alpha_rect(dib_bits, w, h, cx, tag_y, tag_w, tag_h, 240);
+        // Small target crosshair icon on left of banner
+        let icx = cx + s(10.0);
+        let icy = tag_y + tag_h / 2;
+        let ir = s(4.5).max(3);
+        let pen_ic = CreatePen(PS_SOLID, 1, COLORREF(0x00FFFFFF));
+        let br_null = GetStockObject(windows::Win32::Graphics::Gdi::HOLLOW_BRUSH);
+        let old_p = SelectObject(mem_dc, HGDIOBJ(pen_ic.0));
+        let old_b = SelectObject(mem_dc, br_null);
+        let _ = Ellipse(mem_dc, icx - ir, icy - ir, icx + ir, icy + ir);
+        let _ = MoveToEx(mem_dc, icx - ir - 2, icy, None);
+        let _ = LineTo(mem_dc, icx + ir + 3, icy);
+        let _ = MoveToEx(mem_dc, icx, icy - ir - 2, None);
+        let _ = LineTo(mem_dc, icx, icy + ir + 3);
+        SelectObject(mem_dc, old_p);
+        SelectObject(mem_dc, old_b);
+        let _ = DeleteObject(HGDIOBJ(pen_ic.0));
+        SelectObject(mem_dc, HGDIOBJ(f_norm.0));
+        draw_text_line(mem_dc, cx + s(20.0), tag_y + s(1.0), tag_w - s(24.0), tag_h - s(2.0), "CONTRACT TARGET", 0x00FFFFFF);
+        let _ = GdiFlush();
+        fix_alpha_nonzero_rect(dib_bits, w, h, cx, tag_y, tag_w, tag_h);
+    }
     fill_rect_rgb(mem_dc, cx, cy, bar_w, draw_h, CARD_ACCENT_COLOR);
     if hdr_h > 0 {
         fill_rect_rgb(mem_dc, cx + bar_w, cy, card_w - bar_w, hdr_h, CARD_HEADER_COLOR);
@@ -1247,22 +1310,24 @@ unsafe fn render_profile_card(
         }
     }
 
-    // Thin Crypto Drain progress bar along bottom edge of header + percentage label
-    if st.crypto_pct > 0 && hdr_h > 0 {
-        let bw = ((card_w - bar_w) * st.crypto_pct as i32 / 100).max(4);
-        let prog_h = s(3.0).max(2);
-        fill_rect_rgb(mem_dc, cx + bar_w, cy + hdr_h - prog_h, bw, prog_h, 0x00F5D826);
-        let _ = GdiFlush();
-        fix_alpha_rect(dib_bits, w, h, cx + bar_w, cy + hdr_h - prog_h, bw, prog_h, 255);
-        SelectObject(mem_dc, HGDIOBJ(f_norm.0));
-        let pct_lbl = format!("Skimming cash {}%", st.crypto_pct);
-        draw_text_line(mem_dc, cx + s(11.0), cy + hdr_h + 1, card_w - s(22.0), s(16.0), &pct_lbl, 0x00B8860B);
-    }
-
     // Line 1: Crisp white Name on dark header (omitted on compact Vehicle Link card)
     if hdr_h > 0 {
         SelectObject(mem_dc, HGDIOBJ(f_title.0));
-        draw_text_line(mem_dc, cx + s(11.0), cy + s(2.0), card_w - s(18.0), hdr_h - s(4.0), &st.name, CARD_NAME_TEXT_COLOR);
+        let name_w = if st.crypto_pct > 0 { card_w - s(106.0) } else { card_w - s(18.0) };
+        draw_text_line(mem_dc, cx + s(11.0), cy + s(2.0), name_w.max(s(60.0)), hdr_h - s(4.0), &st.name, CARD_NAME_TEXT_COLOR);
+    }
+
+    // Thin Crypto Drain progress bar along bottom edge of header + clean right-aligned % in dark header (Gold!)
+    if st.crypto_pct > 0 && hdr_h > 0 {
+        const CRYPTO_GOLD: u32 = 0x0028D0FF;
+        let bw = ((card_w - bar_w) * st.crypto_pct as i32 / 100).max(4);
+        let prog_h = s(3.0).max(2);
+        fill_rect_rgb(mem_dc, cx + bar_w, cy + hdr_h - prog_h, bw, prog_h, CRYPTO_GOLD);
+        let _ = GdiFlush();
+        fix_alpha_rect(dib_bits, w, h, cx + bar_w, cy + hdr_h - prog_h, bw, prog_h, 255);
+        SelectObject(mem_dc, HGDIOBJ(f_norm.0));
+        let pct_lbl = format!("Skim {}%", st.crypto_pct);
+        draw_text_line(mem_dc, cx + card_w - s(88.0), cy + s(3.0), s(80.0), hdr_h - s(6.0), &pct_lbl, CRYPTO_GOLD);
     }
 
     // Line 2: Crisp dark bold Recent Update (or "VEHICLE LINK" for compact vehicles) on WD1 white bar
@@ -1279,6 +1344,10 @@ unsafe fn render_profile_card(
         draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + s(21.0), foot_text_w, s(17.0), &st.age_line, 0x00D8C8B8);
     }
 
+    if st.is_ped && !st.detail.is_empty() {
+        draw_text_line(mem_dc, foot_text_x, cy + hdr_h + fact_h + s(40.0), foot_text_w,
+            s(17.0), &st.detail, CARD_ACCENT_COLOR);
+    }
     let _ = GdiFlush();
     fix_alpha_nonzero_rect(dib_bits, w, h, cx, cy, card_w, draw_h);
 
@@ -1287,6 +1356,7 @@ unsafe fn render_profile_card(
     let act_x = cx + s(4.0);
     let act_step = s(23.0).max(16);
     let mut act_y = cy + draw_h + s(6.0);
+    if st.remote { return; }
     let rows = parse_prompt_rows(&st.prompts, st.crypto_pct);
     for (btn, lbl, cd_rem, cd_tot) in &rows {
         if act_y + act_step < h - 8 {
@@ -1310,7 +1380,9 @@ fn overlay_thread() {
             lpszClassName: PCWSTR(cls_name.as_ptr()),
             ..Default::default()
         };
-        RegisterClassW(&wc);
+        if RegisterClassW(&wc) == 0 {
+            return;
+        }
 
         let title = wide("vcOS Overlay");
         let hwnd = match CreateWindowExW(
@@ -1322,7 +1394,12 @@ fn overlay_thread() {
             None, None, Some(hinst.into()), None,
         ) {
             Ok(h) => h,
-            Err(_) => return,
+            Err(_) => {
+                let _ = windows::Win32::UI::WindowsAndMessaging::UnregisterClassW(
+                    PCWSTR(cls_name.as_ptr()), Some(hinst.into()),
+                );
+                return;
+            }
         };
 
         // Start hidden until player is loaded in-game and window is focused
@@ -1350,7 +1427,7 @@ fn overlay_thread() {
         let mut dib = windows::Win32::Graphics::Gdi::HBITMAP(std::ptr::null_mut());
         let mut dib_bits: *mut u32 = std::ptr::null_mut();
 
-        while RUNNING.load(Ordering::Relaxed) {
+        while !mem_dc.0.is_null() && RUNNING.load(Ordering::Acquire) {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -1358,19 +1435,30 @@ fn overlay_thread() {
             }
 
             let Some(game_hwnd) = find_game_window(hwnd) else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
                 std::thread::sleep(Duration::from_millis(250));
                 continue;
             };
 
             let mut gr = RECT::default();
             if GetClientRect(game_hwnd, &mut gr).is_err() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
             let mut tl = POINT { x: 0, y: 0 };
-            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(game_hwnd, &mut tl);
-            let w = (gr.right - gr.left).max(1);
-            let h = (gr.bottom - gr.top).max(1);
+            if !windows::Win32::Graphics::Gdi::ClientToScreen(game_hwnd, &mut tl).as_bool() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            let w = gr.right.saturating_sub(gr.left);
+            let h = gr.bottom.saturating_sub(gr.top);
+            let Some(pixel_count) = surface_len(w, h) else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
             if !LOGGED_GAME_HWND.swap(true, Ordering::Relaxed) {
                 vise_log_msg(&format!("vcos-overlay: attached to game window {}x{} at ({},{})", w, h, tl.x, tl.y));
             }
@@ -1378,9 +1466,6 @@ fn overlay_thread() {
             let prev_w = cur_w;
             let prev_h = cur_h;
             if w != cur_w || h != cur_h {
-                if !dib.0.is_null() {
-                    let _ = DeleteObject(HGDIOBJ(dib.0));
-                }
                 let bmi = BITMAPINFO {
                     bmiHeader: BITMAPINFOHEADER {
                         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -1395,12 +1480,30 @@ fn overlay_thread() {
                 };
                 let mut bits_ptr: *mut c_void = std::ptr::null_mut();
                 if let Ok(b) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) {
+                    if bits_ptr.is_null() {
+                        let _ = DeleteObject(HGDIOBJ(b.0));
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    let old = SelectObject(mem_dc, HGDIOBJ(b.0));
+                    if old.0.is_null() {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        let _ = DeleteObject(HGDIOBJ(b.0));
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    if !dib.0.is_null() { let _ = DeleteObject(HGDIOBJ(dib.0)); }
                     dib = b;
                     dib_bits = bits_ptr as *mut u32;
-                    SelectObject(mem_dc, HGDIOBJ(dib.0));
                     cur_w = w;
                     cur_h = h;
                     painted_once = false;
+                } else {
+                    // Never clear a previous, smaller bitmap using the new dimensions.
+                    let _ = ShowWindow(hwnd,SW_HIDE);
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
                 }
             }
             z_tick = z_tick.wrapping_add(1);
@@ -1412,35 +1515,41 @@ fn overlay_thread() {
             }
 
             let st = HUD_STATE.lock().map(|g| g.clone()).unwrap_or_default();
+            let ds = DEDSEC_HUD.lock().map(|g| g.clone()).unwrap_or_default();
+            let ds_banner_on = ds.banner_until.is_some_and(|u| Instant::now() < u) && !ds.banner_title.is_empty();
+            let ds_active = ds.active && ds.updated_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
             let fg = GetForegroundWindow();
             let is_min = IsIconic(game_hwnd).as_bool();
             let game_focused = !is_min && fg == game_hwnd;
-            let loaded_in_game = st.updated_at.is_some() && st.in_game;
-            if !game_focused || !loaded_in_game || (!st.active && !st.debug_on) {
+            let loaded_in_game = (st.updated_at.is_some_and(|time| time.elapsed() < Duration::from_secs(2)) && st.in_game)
+                || ds_active
+                || ds_banner_on;
+            if !game_focused || !loaded_in_game || (!st.active && !st.debug_on && !ds_active && !ds_banner_on) {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 std::thread::sleep(Duration::from_millis(80));
                 continue;
             }
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
-            if !st.active && painted_once && st.state_seq == last_seq && w == prev_w && h == prev_h && tl.x == cur_x && tl.y == cur_y && !need_pos {
+            if !st.active && !ds_active && !ds_banner_on && painted_once && st.state_seq == last_seq && w == prev_w && h == prev_h && tl.x == cur_x && tl.y == cur_y && !need_pos {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
 
             // Clear DIB to fully transparent
-            std::ptr::write_bytes(dib_bits, 0, (w * h) as usize);
+            std::ptr::write_bytes(dib_bits, 0, pixel_count);
 
             let t_sec = start.elapsed().as_secs_f32();
             let res_scale = (h as f32 / 1080.0).clamp(0.75, 2.5);
             let ui_sc = (st.ui_scale as f32 / 100.0).clamp(0.7, 1.5) * res_scale;
             let eff_scale_pct = (ui_sc * 100.0).round() as u32;
-            if eff_scale_pct != cur_font_scale_pct && eff_scale_pct >= 50 && eff_scale_pct <= 400 {
+            if eff_scale_pct != cur_font_scale_pct && (50..=400).contains(&eff_scale_pct) {
                 cur_font_scale_pct = eff_scale_pct;
                 vise_log_msg(&format!(
                     "vcos-overlay: effective scale -> {}% (user={}%, win_h={})",
                     cur_font_scale_pct, st.ui_scale, h
                 ));
+                // Windows refuses to delete a font selected into a DC.
+                SelectObject(mem_dc, GetStockObject(SYSTEM_FONT));
                 let _ = DeleteObject(HGDIOBJ(f_title.0));
                 let _ = DeleteObject(HGDIOBJ(f_bold.0));
                 let _ = DeleteObject(HGDIOBJ(f_norm.0));
@@ -1454,7 +1563,7 @@ fn overlay_thread() {
             // Live Debug Bar (top-left, toggled via F8) so user always has 100% visibility into state & scans
             if st.debug_on {
                 let dbg = if st.debug_line.is_empty() {
-                    "vcOS Overlay v0.2 ACTIVE (waiting for vcos.luau tick...)"
+                    "vcOS Overlay v0.3 ACTIVE (waiting for vcos.luau tick...)"
                 } else {
                     st.debug_line.as_str()
                 };
@@ -1474,17 +1583,29 @@ fn overlay_thread() {
             // Right-edge vertically centered mode indicator (hidden completely when !st.active)
             render_mode_indicator(dib_bits, w, h, &st);
 
-            // Watch Dogs 2 top-right Cash Skim popup (+$XX)
-            if st.active && !st.cash_popup.is_empty() {
-                let cw = 120;
+            // Watch Dogs 2 top-right Cash Skim (+$XX) & ZeroDay Contract Started/Completed/Failed slot
+            let top_notice: Option<(&str, u32, u32)> = if st.active && !st.cash_popup.is_empty() {
+                Some((st.cash_popup.as_str(), 0x004CE070, 0x0070F588))
+            } else if ds_banner_on {
+                let (bar_c, txt_c) = match ds.banner_kind.as_str() {
+                    "pass" => (0x004CE070, 0x0070F588), // Green (matches +$MONEY!)
+                    "fail" => (0x004444FF, 0x006666FF), // Red
+                    _ => (0x00FFCC33, 0x00FFFFFF),      // ZeroDay Blue
+                };
+                Some((ds.banner_title.as_str(), bar_c, txt_c))
+            } else {
+                None
+            };
+            if let Some((txt, bar_col, txt_col)) = top_notice {
+                let cw = ((txt.len() as i32 * 9) + 34).clamp(120, 480);
                 let cx_p = w - cw - 24;
-                fill_rect_rgb(mem_dc, cx_p, 20, 4, 32, 0x004CE070);
+                fill_rect_rgb(mem_dc, cx_p, 20, 4, 32, bar_col);
                 fill_rect_rgb(mem_dc, cx_p + 4, 20, cw - 4, 32, 0x00242220);
                 let _ = GdiFlush();
                 fix_alpha_rect(dib_bits, w, h, cx_p, 20, 4, 32, 255);
                 fix_alpha_rect(dib_bits, w, h, cx_p + 4, 20, cw - 4, 32, 235);
                 SelectObject(mem_dc, HGDIOBJ(f_bold.0));
-                draw_text_line(mem_dc, cx_p + 12, 20, cw - 16, 32, &st.cash_popup, 0x0070F588);
+                draw_text_line(mem_dc, cx_p + 12, 20, cw - 16, 32, txt, txt_col);
                 let _ = GdiFlush();
                 fix_alpha_nonzero_rect(dib_bits, w, h, cx_p, 20, cw, 32);
             }
@@ -1555,78 +1676,90 @@ fn overlay_thread() {
                     fix_alpha_nonzero_rect(dib_bits, w, h, tx, 24, tw, 28);
                 }
 
+                // Always render circular AOE ground ring regardless of who we are currently targeting!
+                let tether_ring_mode = DEDSEC_TETHER.load(Ordering::Relaxed);
+                let ring_active = !st.crypto_ring.is_empty() && st.crypto_ring.len() >= 3;
+                if ring_active {
+                    let ring_rgb = match tether_ring_mode {
+                        1 => 0x00FFCC33u32, // ZeroDay Blue (in range)
+                        2 => 0x003333FFu32, // Red (out of range)
+                        _ => 0x00F5D826u32, // Crypto Drain
+                    };
+                    let rpen = CreatePen(PS_SOLID, 2, COLORREF(ring_rgb));
+                    let old_rp = SelectObject(mem_dc, HGDIOBJ(rpen.0));
+                    let n = st.crypto_ring.len();
+                    let mut boxes = Vec::with_capacity(n * 2);
+                    for i in 0..n {
+                        let p0 = st.crypto_ring[i];
+                        let p1 = st.crypto_ring[(i + 1) % n];
+                        let x0 = p0.0 * w as f32;
+                        let y0 = p0.1 * h as f32;
+                        let x1 = p1.0 * w as f32;
+                        let y1 = p1.1 * h as f32;
+                        if (x1 - x0).abs() > (w as f32) * 0.45 || (y1 - y0).abs() > (h as f32) * 0.45 {
+                            continue;
+                        }
+                        let mut prev_x = x0 as i32;
+                        let mut prev_y = y0 as i32;
+                        let _ = MoveToEx(mem_dc, prev_x, prev_y, None);
+                        for sub in 1..=3 {
+                            let sf = sub as f32 / 3.0;
+                            let mut nx = x0 + (x1 - x0) * sf;
+                            let mut ny = y0 + (y1 - y0) * sf;
+                            let seg_idx = i * 3 + sub;
+                            if sub < 3 {
+                                nx += (t_sec * 34.0 + seg_idx as f32 * 4.9).sin() * 2.1;
+                                ny += (t_sec * 27.0 + seg_idx as f32 * 3.7).cos() * 2.1;
+                            }
+                            let cur_x = nx as i32;
+                            let cur_y = ny as i32;
+                            let hole = ((seg_idx * 5 + (t_sec * 9.0) as usize) % 7) == 0;
+                            if hole {
+                                let _ = MoveToEx(mem_dc, cur_x, cur_y, None);
+                            } else {
+                                let _ = LineTo(mem_dc, cur_x, cur_y);
+                                let mx = prev_x.min(cur_x) - 2;
+                                let my = prev_y.min(cur_y) - 2;
+                                boxes.push((mx, my, (prev_x.max(cur_x) - mx) + 4, (prev_y.max(cur_y) - my) + 4));
+                            }
+                            prev_x = cur_x;
+                            prev_y = cur_y;
+                        }
+                    }
+                    SelectObject(mem_dc, old_rp);
+                    let _ = DeleteObject(HGDIOBJ(rpen.0));
+                    let _ = GdiFlush();
+                    for (bx, by, bw, bh) in boxes {
+                        fix_alpha_nonzero_rect(dib_bits, w, h, bx, by, bw, bh);
+                    }
+                }
+
                 if st.has_target {
-                    let is_ped = st.profile_category != "Vehicle" && st.profile_category != "ATM";
                     if st.target_id != last_tid {
                         last_tid = st.target_id.clone();
                         smooth_tx = st.tx;
                         smooth_ty = st.ty;
                     } else {
-                        // Smooth exponential interpolation so card & diamond glide effortlessly at 60 FPS
-                        smooth_tx += (st.tx - smooth_tx) * 0.42;
-                        smooth_ty += (st.ty - smooth_ty) * 0.42;
+                        // Snappy smooth interpolation so card & diamond track tightly at 60 FPS
+                        smooth_tx += (st.tx - smooth_tx) * 0.62;
+                        smooth_ty += (st.ty - smooth_ty) * 0.62;
                     }
                     let tx = (smooth_tx * w as f32) as i32;
                     let ty = (smooth_ty * h as f32) as i32;
 
-                    // Watch Dogs Crypto Drain circular AOE ground ring (6.5m jittery signal line around ped)
-                    if st.crypto_pct > 0 && st.crypto_ring.len() >= 3 {
-                        let rpen = CreatePen(PS_SOLID, 2, COLORREF(0x00F5D826));
-                        let old_rp = SelectObject(mem_dc, HGDIOBJ(rpen.0));
-                        let n = st.crypto_ring.len();
-                        let mut boxes = Vec::with_capacity(n * 2);
-                        for i in 0..n {
-                            let p0 = st.crypto_ring[i];
-                            let p1 = st.crypto_ring[(i + 1) % n];
-                            let x0 = p0.0 * w as f32;
-                            let y0 = p0.1 * h as f32;
-                            let x1 = p1.0 * w as f32;
-                            let y1 = p1.1 * h as f32;
-                            if (x1 - x0).abs() > (w as f32) * 0.45 || (y1 - y0).abs() > (h as f32) * 0.45 {
-                                continue;
-                            }
-                            let mut prev_x = x0 as i32;
-                            let mut prev_y = y0 as i32;
-                            let _ = MoveToEx(mem_dc, prev_x, prev_y, None);
-                            for sub in 1..=3 {
-                                let sf = sub as f32 / 3.0;
-                                let mut nx = x0 + (x1 - x0) * sf;
-                                let mut ny = y0 + (y1 - y0) * sf;
-                                let seg_idx = i * 3 + sub;
-                                if sub < 3 {
-                                    nx += (t_sec * 34.0 + seg_idx as f32 * 4.9).sin() * 2.1;
-                                    ny += (t_sec * 27.0 + seg_idx as f32 * 3.7).cos() * 2.1;
-                                }
-                                let cur_x = nx as i32;
-                                let cur_y = ny as i32;
-                                // Subtle signal dropout holes in the AOE perimeter
-                                let hole = ((seg_idx * 5 + (t_sec * 9.0) as usize) % 7) == 0;
-                                if hole {
-                                    let _ = MoveToEx(mem_dc, cur_x, cur_y, None);
-                                } else {
-                                    let _ = LineTo(mem_dc, cur_x, cur_y);
-                                    let mx = prev_x.min(cur_x) - 2;
-                                    let my = prev_y.min(cur_y) - 2;
-                                    boxes.push((mx, my, (prev_x.max(cur_x) - mx) + 4, (prev_y.max(cur_y) - my) + 4));
-                                }
-                                prev_x = cur_x;
-                                prev_y = cur_y;
-                            }
-                        }
-                        SelectObject(mem_dc, old_rp);
-                        let _ = DeleteObject(HGDIOBJ(rpen.0));
-                        let _ = GdiFlush();
-                        for (bx, by, bw, bh) in boxes {
-                            fix_alpha_nonzero_rect(dib_bits, w, h, bx, by, bw, bh);
-                        }
-                    }
-
-                    // Textured Watch Dogs white signal line with animated dropout holes & depth
+                    // Textured Watch Dogs signal line with animated dropout holes & depth
+                    // Turns Blue when ZeroDay download/tap is in-range, Red when out-of-range!
                     if st.line_on && st.phone_valid {
                         let px0 = st.phone_sx * w as f32;
                         let py0 = st.phone_sy * h as f32;
-                        let pen_hi = CreatePen(PS_SOLID, 1, COLORREF(0x00F6F6F6));
-                        let pen_mid = CreatePen(PS_SOLID, 1, COLORREF(0x00A8B0B8));
+                        let tether_mode = DEDSEC_TETHER.load(Ordering::Relaxed);
+                        let (col_hi, col_mid) = match tether_mode {
+                            1 => (0x00FFCC33u32, 0x00CC8818u32), // Blue (BGR) — in range!
+                            2 => (0x003333FFu32, 0x002222AAu32), // Red (BGR) — out of range!
+                            _ => (0x00F6F6F6u32, 0x00A8B0B8u32), // Default white
+                        };
+                        let pen_hi = CreatePen(PS_SOLID, if tether_mode != 0 { 2 } else { 1 }, COLORREF(col_hi));
+                        let pen_mid = CreatePen(PS_SOLID, 1, COLORREF(col_mid));
                         let old_pen = SelectObject(mem_dc, HGDIOBJ(pen_hi.0));
                         let mut prev_x = px0 as i32;
                         let mut prev_y = py0 as i32;
@@ -1711,7 +1844,8 @@ fn overlay_thread() {
                     } else {
                         // Crisp straight rectangular Watch Dogs 1 Profiler Card placed away from the player
                         let card_w = sc_i(270.0);
-                        let card_h = sc_i(104.0);
+                        let has_extra = st.is_ped && !st.detail.is_empty();
+                        let card_h = sc_i(if has_extra { 126.0 } else { 108.0 });
                         let gap = sc_i(34.0);
                         let player_sx = if st.phone_valid { (st.phone_sx * w as f32) as i32 } else { w / 2 };
                         let place_right = if tx >= player_sx {
@@ -1728,9 +1862,60 @@ fn overlay_thread() {
                         let cy = (ty - card_h / 2).clamp(52, (h - card_h - 86).max(52));
 
                         render_profile_card(mem_dc, dib_bits, w, h, cx, cy, card_w, card_h, tilt_dir, f_title, f_bold, f_norm, &st);
+                        if has_extra {
+                            let side = sc_i(74.0);
+                            let _ = (cx, cy, card_w, side, w, h);
+                        }
                     }
                 }
             }
+
+            // DedSec GTA-Style Persistent Bottom-Center Objective Subtitle + Optional Progress Bar
+            if ds_active && !ds.objective.is_empty() {
+                let sub_y = h - sc_i(88.0);
+                let sub_w = (w * 3 / 4).min(sc_i(860.0));
+                let sub_x = (w - sub_w) / 2;
+                let obj_col = if ds.warn_red { 0x005050FF } else { 0x00FFFFFF };
+                SelectObject(mem_dc, HGDIOBJ(f_title.0));
+                let mut r_obj = RECT { left: sub_x, top: sub_y, right: sub_x + sub_w, bottom: sub_y + sc_i(34.0) };
+                let mut obuf = wide(&ds.objective);
+                let olen = obuf.len().saturating_sub(1);
+                SetTextColor(mem_dc, COLORREF(0x00101010));
+                for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (1, 1)] {
+                    let mut rs = RECT { left: r_obj.left + ox, top: r_obj.top + oy, right: r_obj.right + ox, bottom: r_obj.bottom + oy };
+                    DrawTextW(mem_dc, &mut obuf[..olen], &mut rs, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                }
+                SetTextColor(mem_dc, COLORREF(obj_col));
+                DrawTextW(mem_dc, &mut obuf[..olen], &mut r_obj, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                if !ds.sub_hint.is_empty() {
+                    SelectObject(mem_dc, HGDIOBJ(f_norm.0));
+                    let mut r_h = RECT { left: sub_x, top: sub_y + sc_i(30.0), right: sub_x + sub_w, bottom: sub_y + sc_i(52.0) };
+                    let mut hbuf = wide(&ds.sub_hint);
+                    let hlen = hbuf.len().saturating_sub(1);
+                    SetTextColor(mem_dc, COLORREF(0x00101010));
+                    let mut rhs = RECT { left: r_h.left + 1, top: r_h.top + 1, right: r_h.right + 1, bottom: r_h.bottom + 1 };
+                    DrawTextW(mem_dc, &mut hbuf[..hlen], &mut rhs, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    SetTextColor(mem_dc, COLORREF(if ds.warn_red { 0x006070FF } else { CARD_ACCENT_COLOR }));
+                    DrawTextW(mem_dc, &mut hbuf[..hlen], &mut r_h, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                }
+                if ds.pct > 0 {
+                    let bar_w_tot = sc_i(260.0);
+                    let bar_h = sc_i(6.0).max(4);
+                    let bx = (w - bar_w_tot) / 2;
+                    let by = sub_y + sc_i(56.0);
+                    let fill_w = (bar_w_tot * ds.pct as i32 / 100).max(4);
+                    fill_rect_rgb(mem_dc, bx, by, bar_w_tot, bar_h, 0x00222222);
+                    fill_rect_rgb(mem_dc, bx, by, fill_w, bar_h, if ds.warn_red { 0x004040FF } else { 0x0028D0FF });
+                    let _ = GdiFlush();
+                    fix_alpha_rect(dib_bits, w, h, bx, by, bar_w_tot, bar_h, 220);
+                }
+                let _ = GdiFlush();
+                fix_alpha_nonzero_rect(dib_bits, w, h, sub_x - 4, sub_y - 4, sub_w + 8, sc_i(70.0));
+            }
+
+            // Native GTA VI toast handles ZeroDay pass/fail notices (no custom overlay pill)
+            let _ = ds_banner_on;
 
             let _ = GdiFlush();
 
@@ -1754,13 +1939,27 @@ fn overlay_thread() {
                 Some(&blend),
                 ULW_ALPHA,
             ) {
+                let _ = ShowWindow(hwnd, SW_HIDE);
                 if z_tick <= 3 {
                     vise_log_msg(&format!("vcos-overlay: UpdateLayeredWindow failed: {:?}", e));
                 }
-            } else if need_pos {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            if GetForegroundWindow() != game_hwnd {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                continue;
+            }
+            // Reveal only a fresh, successfully painted frame.
+            if need_pos {
                 cur_x = tl.x;
                 cur_y = tl.y;
                 let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), tl.x, tl.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            } else if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            if z_tick % 20 == 1 && IsWindowVisible(hwnd).as_bool() {
+                PAINTED.store(true, Ordering::Release);
             }
             last_seq = st.state_seq;
             painted_once = true;
@@ -1770,11 +1969,12 @@ fn overlay_thread() {
 
         let _ = ShowWindow(hwnd, SW_HIDE);
         let _ = DestroyWindow(hwnd);
+        let _ = windows::Win32::UI::WindowsAndMessaging::UnregisterClassW(PCWSTR(cls_name.as_ptr()),Some(hinst.into()));
+        let _ = DeleteDC(mem_dc);
         let _ = DeleteObject(HGDIOBJ(f_title.0));
         let _ = DeleteObject(HGDIOBJ(f_bold.0));
         let _ = DeleteObject(HGDIOBJ(f_norm.0));
         if !dib.0.is_null() { let _ = DeleteObject(HGDIOBJ(dib.0)); }
-        let _ = DeleteDC(mem_dc);
     }
 }
 
@@ -1785,11 +1985,18 @@ extern "system" {
 
 static SFX_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
+fn sound_name(payload: &str) -> Option<&str> {
+    let name = payload.trim().trim_matches('"');
+    matches!(
+        name,
+        "atm.mp3" | "eject.mp3" | "generic.mp3" | "new-target.mp3"
+            | "rage.mp3" | "shock.mp3" | "waink_open.mp3"
+            | "vcos-mission-complete.mp3" | "vcos-mission-failed.mp3"
+    ).then_some(name)
+}
+
 fn play_sfx_file(filename: &str) {
-    let fname = filename.trim_matches('"').trim();
-    if fname.is_empty() || fname.contains("..") || fname.contains('/') || fname.contains('\\') {
-        return;
-    }
+    let Some(fname) = sound_name(filename) else { return };
     let path = match std::env::current_exe() {
         Ok(p) => {
             let Some(d) = p.parent() else { return; };
@@ -1805,8 +2012,11 @@ fn play_sfx_file(filename: &str) {
     }
     let path_str = path.to_string_lossy().to_string();
     let seq = SFX_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::thread::spawn(move || {
-        let alias = format!("vcos_sfx_{}", seq % 8);
+    let mut workers = SOUNDS.lock().unwrap_or_else(|e| e.into_inner());
+    workers.retain(|t| !t.is_finished());
+    if !RUNNING.load(Ordering::Acquire) || workers.len() >= 8 { return; }
+    if let Ok(worker) = std::thread::Builder::new().spawn(move || {
+        let alias = format!("vcos_sfx_{seq}");
         let close_cmd = wide(&format!("close {alias}"));
         let open_cmd = wide(&format!("open \"{path_str}\" type mpegvideo alias {alias}"));
         let play_cmd = wide(&format!("play {alias} from 0 wait"));
@@ -1817,7 +2027,7 @@ fn play_sfx_file(filename: &str) {
             }
             mciSendStringW(close_cmd.as_ptr(), std::ptr::null_mut(), 0, 0);
         }
-    });
+    }) { workers.push(worker); }
 }
 
 unsafe extern "C" fn on_vcos_sfx_event(
@@ -1829,7 +2039,79 @@ unsafe extern "C" fn on_vcos_sfx_event(
 }
 
 static SUB_SFX_HANDLE: Mutex<ViseHandle> = Mutex::new(ViseHandle { id: 0, generation: 0 });
+static SUB_DEDSEC_HANDLE: Mutex<ViseHandle> = Mutex::new(ViseHandle { id: 0, generation: 0 });
+static SUB_TETHER_HANDLE: Mutex<ViseHandle> = Mutex::new(ViseHandle { id: 0, generation: 0 });
+static DEDSEC_TETHER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0=white, 1=blue, 2=red
 
+#[derive(Clone, Default)]
+struct DedSecHud {
+    active: bool,
+    objective: String,
+    sub_hint: String,
+    pct: u8,
+    warn_red: bool,
+    banner_kind: String,
+    banner_title: String,
+    banner_sub: String,
+    banner_until: Option<Instant>,
+    updated_at: Option<Instant>,
+}
+
+static DEDSEC_HUD: Mutex<DedSecHud> = Mutex::new(DedSecHud {
+    active: false,
+    objective: String::new(),
+    sub_hint: String::new(),
+    pct: 0,
+    warn_red: false,
+    banner_kind: String::new(),
+    banner_title: String::new(),
+    banner_sub: String::new(),
+    banner_until: None,
+    updated_at: None,
+});
+
+unsafe extern "C" fn on_dedsec_hud_event(
+    _ctx: *mut c_void,
+    _name: ViseStrView,
+    payload: ViseStrView,
+) {
+    let raw = payload.as_str().trim().trim_matches('"');
+    let parts: Vec<&str> = raw.split('~').collect();
+    let Ok(mut d) = DEDSEC_HUD.lock() else { return };
+    d.active = parts.first().copied() == Some("1");
+    d.objective = parts.get(1).copied().unwrap_or("").to_string();
+    d.sub_hint = parts.get(2).copied().unwrap_or("").to_string();
+    d.pct = parts.get(3).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0).min(100);
+    d.warn_red = parts.get(4).copied() == Some("1");
+    let bkind = parts.get(5).copied().unwrap_or("");
+    if !bkind.is_empty() {
+        d.banner_kind = bkind.to_string();
+        d.banner_title = parts.get(6).copied().unwrap_or("").to_string();
+        d.banner_sub = parts.get(7).copied().unwrap_or("").to_string();
+        d.banner_until = Some(Instant::now() + Duration::from_millis(4500));
+    }
+    d.updated_at = Some(Instant::now());
+}
+
+unsafe extern "C" fn on_dedsec_tether_event(
+    _ctx: *mut c_void,
+    _name: ViseStrView,
+    payload: ViseStrView,
+) {
+    let raw = payload.as_str().trim().trim_matches('"');
+    let mode = match raw {
+        "blue" => 1u8,
+        "red" => 2u8,
+        _ => 0u8,
+    };
+    DEDSEC_TETHER.store(mode, Ordering::Relaxed);
+}
+
+/// Registers the HUD listener and starts the overlay worker.
+///
+/// # Safety
+/// VISE supplies a valid ABI 1.3+ host until shutdown returns, writable
+/// plugin metadata and serialized calls to the plugin lifecycle functions.
 #[no_mangle]
 pub unsafe extern "C" fn vise_plugin_init(
     host: *const ViseHostApiV1,
@@ -1838,15 +2120,21 @@ pub unsafe extern "C" fn vise_plugin_init(
     if host.is_null() || info.is_null() {
         return 1;
     }
+    if (*host).size < std::mem::size_of::<ViseHostApiV1>() as u32 || (*host).abi_major != 1 || (*host).abi_minor < 3 {
+        return 1;
+    }
     let h = &*host;
     let out = &mut *info;
     out.size = std::mem::size_of::<VisePluginInfoV1>() as u32;
     out.abi_major = 1;
     out.abi_minor = h.abi_minor.min(5);
     out.name = ViseStrView::from_static("vcOS Overlay");
-    out.version = ViseStrView::from_static("0.2.0");
+    out.version = ViseStrView::from_static(env!("CARGO_PKG_VERSION"));
     out.author = ViseStrView::from_static("vcOS");
 
+    if RUNNING.load(Ordering::Acquire) || h.subscribe_event.is_none() || h.unsubscribe_event.is_none() {
+        return 1;
+    }
     *HOST_PTR.lock().unwrap_or_else(|e| e.into_inner()) = host as usize;
     if let Some(sub) = h.subscribe_event {
         let mut handle = ViseHandle::default();
@@ -1857,9 +2145,11 @@ pub unsafe extern "C" fn vise_plugin_init(
             std::ptr::null_mut(),
             &mut handle,
         );
-        if st == VISE_OK {
-            *SUB_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = handle;
+        if st != VISE_OK {
+            *HOST_PTR.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+            return 1;
         }
+        *SUB_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = handle;
         let mut sfx_h = ViseHandle::default();
         if sub(
             h.ctx,
@@ -1871,26 +2161,66 @@ pub unsafe extern "C" fn vise_plugin_init(
         {
             *SUB_SFX_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = sfx_h;
         }
+        let mut ds_h = ViseHandle::default();
+        if sub(
+            h.ctx,
+            ViseStrView::from_static("dedsec:hud"),
+            on_dedsec_hud_event,
+            std::ptr::null_mut(),
+            &mut ds_h,
+        ) == VISE_OK
+        {
+            *SUB_DEDSEC_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = ds_h;
+        }
+        let mut th_h = ViseHandle::default();
+        if sub(
+            h.ctx,
+            ViseStrView::from_static("dedsec:tether"),
+            on_dedsec_tether_event,
+            std::ptr::null_mut(),
+            &mut th_h,
+        ) == VISE_OK
+        {
+            *SUB_TETHER_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = th_h;
+        }
     }
     if !RUNNING.swap(true, Ordering::SeqCst) {
-        std::thread::spawn(overlay_thread);
+        if let Ok(thread) = std::thread::Builder::new().spawn(overlay_thread) {
+            *OVERLAY.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread);
+        } else {
+            vise_plugin_shutdown(host);
+            return 1;
+        }
     }
     if let Some(log) = h.log {
-        log(h.ctx, 2, ViseStrView::from_static("vcos-overlay 0.2.0: frame-gen-safe transparent overlay active"));
+        log(h.ctx, 2, ViseStrView::from_static(concat!("vcos-overlay ", env!("CARGO_PKG_VERSION"), " initialized")));
     }
     VISE_OK
 }
 
+/// Unsubscribes while the host is alive, then joins all plugin workers.
+///
+/// # Safety
+/// Called by the same VISE host as initialization before unloading the DLL.
+/// The host must not start any more callbacks after unsubscription.
 #[no_mangle]
 pub unsafe extern "C" fn vise_plugin_shutdown(host: *const ViseHostApiV1) {
     RUNNING.store(false, Ordering::SeqCst);
-    let handle = *SUB_HANDLE.lock().unwrap_or_else(|e| e.into_inner());
-    if !host.is_null() && handle.id != 0 {
-        let h = &*host;
-        if let Some(unsub) = h.unsubscribe_event {
-            let _ = unsub(h.ctx, handle);
+    for slot in [&SUB_HANDLE, &SUB_SFX_HANDLE, &SUB_DEDSEC_HANDLE, &SUB_TETHER_HANDLE] {
+        let handle = std::mem::take(&mut *slot.lock().unwrap_or_else(|e|e.into_inner()));
+        if !host.is_null() && handle.id != 0 {
+            let h = &*host;
+            if let Some(unsub) = h.unsubscribe_event { unsub(h.ctx,handle); }
         }
     }
+    if let Some(worker) = OVERLAY.lock().unwrap_or_else(|e|e.into_inner()).take() {
+        let _ = worker.join();
+    }
+    for worker in SOUNDS.lock().unwrap_or_else(|e|e.into_inner()).drain(..) {
+        let _ = worker.join();
+    }
+    PAINTED.store(false,Ordering::Release);
+    *HUD_STATE.lock().unwrap_or_else(|e|e.into_inner()) = HudState::default();
     *HOST_PTR.lock().unwrap_or_else(|e| e.into_inner()) = 0;
 }
 
@@ -1899,8 +2229,91 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_json_quoted_tilde_payload() {
+    fn remote_profile_disables_local_actions_and_legacy_frames_clear_portrait_data() {
         let mut st = HudState::default();
+        let fields = [
+            "1", "1", "1", "1", "1", "0.54", "0.62", "1", "0.5", "0.5", "0.47", "0.46",
+            "127", "PED:1:0X000000000000002A:4m", "AP", "", "", "", "CCTV   /   Read only",
+            "", "0", "", "", "0.1,0.4,C", "0", "", "1", "110", "0.08", "2.6 m/s   /   Wallet", "1",
+        ];
+        assert!(parse_hud_payload(&fields.join("~"), &mut st));
+        assert!(st.remote && st.is_ped && st.has_target);
+        assert!(!st.lt_locked && !st.line_on);
+        assert_eq!(st.ui_scale, 110);
+        assert_eq!(st.head_span, 0.08);
+        assert_eq!(st.detail, "2.6 m/s   /   Wallet");
+        assert_eq!(st.peers, vec![(0.1, 0.4, 'C')]);
+        assert!(parse_prompt_rows(&st.prompts, 0).is_empty());
+        assert!(parse_hud_payload(&fields[..22].join("~"), &mut st));
+        assert!(!st.remote);
+        assert!(st.line_on && st.lt_locked);
+        assert_eq!(st.head_span, 0.0);
+        assert!(st.detail.is_empty());
+    }
+
+    #[test]
+    fn malformed_frames_never_become_portraits_or_large_screen_offsets() {
+        let mut st = HudState::default();
+        let fields = [
+            "1", "1", "1", "1", "1", "1e30", "-0.21", "1", "0.5", "0.2", "1e99", "0.46",
+            "127", "PED:1:0X2A:4m", "A", "", "", "", "", "", "0", "", "",
+            "0.1,0.4,P;0.5,1e30,V", "111", "0.1,0.1;1e30,0.5", "1", "0", "0.15", "Moving", "0",
+        ];
+        assert!(parse_hud_payload(&fields.join("~"), &mut st));
+        assert!(!st.phone_valid);
+        assert_eq!(st.head_span, 0.0);
+        assert_eq!(st.ui_scale, 70);
+        assert_eq!(st.crypto_pct, 100);
+        assert_eq!(st.peers.len(), 1);
+        assert_eq!(st.crypto_ring.len(), 1);
+        assert!(!parse_hud_payload(&"~".repeat(MAX_EVENT_BYTES + 1), &mut st));
+        assert!(!parse_hud_payload("1~1~1", &mut st));
+        assert_eq!(st.state_seq, 1);
+    }
+
+    #[test]
+    fn surface_size_covers_8k_and_rejects_unusable_dibs() {
+        assert_eq!(surface_len(7680, 4320), Some(33_177_600));
+        assert_eq!(surface_len(640, 360), Some(230_400));
+        for (w, h) in [(0, 0), (-1, 360), (640, -1), (1, 1), (32768, 16384), (i32::MAX, i32::MAX)] {
+            assert_eq!(surface_len(w, h), None);
+        }
+    }
+
+    #[test]
+    fn sound_events_resolve_only_bundled_effects() {
+        for file in ["atm.mp3", "eject.mp3", "generic.mp3", "new-target.mp3",
+                     "rage.mp3", "shock.mp3", "waink_open.mp3"] {
+            assert_eq!(sound_name(&format!("\"{file}\"")), Some(file));
+            let effects = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../payload/scripts/vcos_sfx");
+            assert!(effects.join(file).is_file());
+        }
+        for invalid in ["", "../atm.mp3", "other.mp3", "atm.mp3\0", "file:///atm.mp3", "atm.mp3 wait"] {
+            assert_eq!(sound_name(invalid), None);
+        }
+    }
+
+    #[test]
+    fn advanced_atm_prompt_preserves_quick_trace_and_respects_availability() {
+        let rows = parse_prompt_rows("[A] Hack ATM   [X] Switchboard 2x", 0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "A");
+        assert_eq!(rows[1], ("X", "Switchboard 2x".to_owned(), 0.0, 0.0));
+        assert_eq!(parse_prompt_rows("[A] Hack ATM", 0).len(), 1);
+        assert!(parse_prompt_rows("", 0).is_empty());
+    }
+
+    #[test]
+    fn device_prompts_and_invalid_cooldowns() {
+        assert_eq!(parse_prompt_rows("[A] Hack ATM", 0)[0].1, "Hack ATM");
+        assert_eq!(parse_prompt_rows("[A] View CCTV", 0)[0].1, "View CCTV");
+        let rows = parse_prompt_rows("Shock |CD:X=inf/inf,Y=100/10", 0);
+        assert!(rows.iter().all(|(_, _, rem, tot)| *rem == 0.0 && *tot == 0.0));
+    }
+
+    #[test]
+    fn parses_json_quoted_tilde_payload() {
+        let mut st = HudState { ui_scale: 133, ..HudState::default() };
         let raw = "\"1~1~1~1~1~0.42~0.75~1~0.51~0.49~0.51~0.42~PED123~Tyler Miller~TM~OWES CHILD SUPPORT~Barista~Age: 28 | $42000~[A] Electrocute [X] Skim [LB] Frame~Skimmed +$80~1~vcOS st=9 WAiNK=ON peds=3\"";
         assert!(parse_hud_payload(raw, &mut st));
         assert!(st.active);
@@ -1923,7 +2336,7 @@ mod tests {
 
     #[test]
     fn parses_24_field_peers_with_cap_and_malformed_filtering() {
-        let mut st = HudState::default();
+        let mut st = HudState { ui_scale: 133, ..HudState::default() };
         // Include malformed entries (missing kind, non-numeric, extra col, NaN) and 18 valid entries to verify cap at 16
         let mut peers_list = vec![
             "bad".to_string(),
@@ -1961,7 +2374,7 @@ mod tests {
         // Drawn non-zero RGB pixel with alpha=0 inside rect
         buf[(5 * w + 5) as usize] = 0x0026D8F5;
         // Drawn non-zero RGB pixel with alpha=0 outside rect
-        buf[(1 * w + 1) as usize] = 0x00FFFFFF;
+        buf[(w + 1) as usize] = 0x00FFFFFF;
         // Pre-existing non-zero alpha pixel inside rect should remain untouched
         buf[(6 * w + 6) as usize] = 0xEB102B52;
 
@@ -1976,7 +2389,7 @@ mod tests {
         // Pre-existing alpha pixel kept its alpha
         assert_eq!(buf[(6 * w + 6) as usize], 0xEB102B52);
         // Outside rect was not touched
-        assert_eq!(buf[(1 * w + 1) as usize], 0x00FFFFFF);
+        assert_eq!(buf[(w + 1) as usize], 0x00FFFFFF);
     }
 
     #[test]
@@ -2026,7 +2439,7 @@ mod tests {
             let f_bold = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(5), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
             let f_norm = CreateFontW(14, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, FONT_QUALITY(5), DEFAULT_PITCH.0 as u32, PCWSTR(font_name.as_ptr()));
 
-            let mut st = HudState::default();
+            let mut st = HudState { ui_scale: 133, ..HudState::default() };
             st.name = "Tyler Miller".into();
             st.fact = "Paid parking ticket late".into();
             st.job_line = "Marine Mechanic".into();
@@ -2105,18 +2518,21 @@ mod tests {
                 ULW_ALPHA,
             ).expect("UpdateLayeredWindow failed");
 
+            let _ = DeleteDC(mem_dc);
             let _ = DeleteObject(HGDIOBJ(f_title.0));
             let _ = DeleteObject(HGDIOBJ(f_bold.0));
             let _ = DeleteObject(HGDIOBJ(f_norm.0));
             let _ = DestroyWindow(hwnd);
+            let _ = windows::Win32::UI::WindowsAndMessaging::UnregisterClassW(
+                PCWSTR(cls_name.as_ptr()), Some(hinst.into()),
+            );
             let _ = DeleteObject(HGDIOBJ(dib.0));
-            let _ = DeleteDC(mem_dc);
         }
     }
 
     #[test]
     fn parses_all_vcos_luau_hud_payload_variants() {
-        let mut st = HudState::default();
+        let mut st = HudState { ui_scale: 133, ..HudState::default() };
 
         // 1. Inactive 23-field payload emitted by vcos.luau emit_hud_payload(false)
         let inactive = "\"0~1~0~1~0~0~0~0~0~0~0~0~~~~~~~~~1~vcOS [F8/F9] st=-1 mode=1 WAiNK=OFF~\"";
@@ -2188,7 +2604,7 @@ mod tests {
 
     #[test]
     fn regression_parse_hud_payload_sanitizes_non_finite_coords() {
-        let mut st = HudState::default();
+        let mut st = HudState { ui_scale: 133, ..HudState::default() };
         let raw = "\"1~1~0~1~1~NaN~inf~1~-inf~NaN~inf~-inf~123~VEHICLE LINK~VH~fact~job~age~Forward~~1~dbg~\"";
         assert!(parse_hud_payload(raw, &mut st));
         assert!(st.phone_sx.is_finite(), "phone_sx should be finite, got {}", st.phone_sx);
@@ -2217,7 +2633,7 @@ mod tests {
         let w = 800i32;
         let h = 600i32;
         let mut buf = vec![0u32; (w * h) as usize];
-        let mut st = HudState::default();
+        let mut st = HudState { ui_scale: 133, ..HudState::default() };
         st.active = false;
         st.enabled = true;
         unsafe {
@@ -2244,7 +2660,7 @@ mod tests {
         let w = 800i32;
         let h = 600i32;
         let mut buf = vec![0u32; (w * h) as usize];
-        let mut st = HudState::default();
+        let mut st = HudState { ui_scale: 133, ..HudState::default() };
         st.active = true;
         st.enabled = true;
         unsafe {
@@ -2335,7 +2751,7 @@ mod tests {
 
             for seed in 0..5u64 {
                 std::ptr::write_bytes(bits, 0, (w * h) as usize);
-                let mut st = HudState::default();
+                let mut st = HudState { ui_scale: 133, ..HudState::default() };
                 st.target_id = seed.to_string();
                 st.profile_category = "Ped".into();
                 st.name = "Alex Rivera".into();
@@ -2410,23 +2826,24 @@ mod tests {
                 }
             }
 
+            let _ = DeleteDC(mem_dc);
             let _ = DeleteObject(HGDIOBJ(f_title.0));
             let _ = DeleteObject(HGDIOBJ(f_bold.0));
             let _ = DeleteObject(HGDIOBJ(f_norm.0));
             let _ = DeleteObject(HGDIOBJ(dib.0));
-            let _ = DeleteDC(mem_dc);
         }
     }
 
     #[test]
     fn ped_prompt_badge_parses_panic_flee_label() {
         let rows = parse_prompt_rows("[A] Shock Phone  [X] Skim Cash  [Y] Panic / Flee", 0);
-        assert_eq!(rows, vec![("A", "Shock Phone"), ("X", "Skim Cash"), ("Y", "Panic / Flee")]);
+        let labels = |v: &[(&'static str,String,f32,f32)]| v.iter().map(|(key,name,_,_)| (*key,name.clone())).collect::<Vec<_>>();
+        assert_eq!(labels(&rows), vec![("A", "Shock Phone".to_string()), ("X", "Skim Cash".to_string()), ("Y", "Panic / Flee".to_string())]);
 
         let crypto_rows = parse_prompt_rows("[A] Shock Phone  [X] Skim Crypto  [Y] Panic / Flee", 45);
         assert_eq!(
-            crypto_rows,
-            vec![("A", "Shock Phone"), ("X", "Draining Crypto"), ("Y", "Panic / Flee")]
+            labels(&crypto_rows),
+            vec![("A", "Shock Phone".to_string()), ("X", "Draining Crypto".to_string()), ("Y", "Panic / Flee".to_string())]
         );
     }
 }
