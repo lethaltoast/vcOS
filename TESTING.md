@@ -19,17 +19,18 @@ The second script uses isolated runners under the temporary directory. It covers
 
 ## Windows overlay
 
-Use stable Rust for x86_64-pc-windows-msvc and the Visual Studio C++ build tools with the Windows SDK. From the checkout with Cargo's default target directory, run each command after the preceding one succeeds.
+Use stable Rust for x86_64-pc-windows-msvc and the Visual Studio C++ build tools with the Windows SDK. The preview used Rust and Cargo 1.101.0 and the Windows 10.0.26100.0 SDK. From the checkout, run each command after the preceding one succeeds.
 
 ```powershell
 Set-Location .\vcos-overlay
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked --release
-Copy-Item -LiteralPath .\target\release\vcos_overlay.dll -Destination ..\payload\plugins\vcos-overlay.asi -Force
+.\build-release.ps1 -Verify
 ```
 
-Build the plugin from the same source as the scripts before packaging. The overlay tests cover event decoding, bounds, profile data, display state and portrait geometry. They do not verify a running game's graphics surface.
+The build script uses the lockfile, remaps local paths, sets the MSVC reproducible build flag and prints the DLL path and SHA-256. Use `-Offline` with cached dependencies. The script leaves the payload alone. `-Verify` compares the exact build output with the packaged plugin. Other compiler or linker versions may change the result. When preparing an updated plugin, build without `-Verify`, copy the reported DLL to `..\payload\plugins\vcos-overlay.asi` and run the verification again.
+
+The overlay tests cover event decoding, bounds, profile data, display state and portrait geometry. They do not verify a running game's graphics surface.
 
 ## Live acceptance before release
 
