@@ -1,31 +1,33 @@
-﻿<#
+<#
 .SYNOPSIS
-  1-Click Multi-Runner Installer for vcOS v1.0.2 (Vodka, PengVIn, VIctory-Bogdy, larp-more-better).
+  1-Click Multi-Runner Installer for vcOS v1.1.0 (Vodka, PengVIn, VIctory-Bogdy, larp-more-better).
 .DESCRIPTION
-  Auto-detects installed VISE v0.9.8+ runners and lets you select one, multiple (e.g. 1,2,3),
+  Auto-detects installed VISE v0.9.10+ runners and lets you select one, multiple (e.g. 1,2,3),
   All detected (A), or add a custom runner folder (C):
   - Runtime plugin:  <RunnerDir>\plugins\vcos-overlay.asi
-  - Runtime script:  <RunnerDir>\scripts\vcos.luau
+  - Runtime scripts: <RunnerDir>\scripts\vcos.luau and scripts\lib\vcos_network.luau
+  - Rollback:        -Undo restores files saved on the first installation.
   - Managed assets:  <RunnerDir>\mods\vcOS\data\ & <RunnerDir>\mods\vcOS\sfx\
 #>
+[CmdletBinding(SupportsShouldProcess)]
 param(
     [string]$VodkaDir = "",
-    [string[]]$TargetDirs = @()
+    [string[]]$TargetDirs = @(),
+    [switch]$Undo
 )
 
 $ErrorActionPreference = "Stop"
 
 function Discover-Runners {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $list = @()
 
     $add = {
         param([string]$Label, [string]$Path)
-        if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path $Path)) { return }
+        if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Container)) { return }
         $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
-        if (Test-Path (Join-Path $full "target\release")) { $full = Join-Path $full "target\release" }
+        if (Test-Path -LiteralPath (Join-Path $full "target\release\plugins\vise-luau.asi")) { $full = Join-Path $full "target\release" }
         if (-not $seen.Add($full)) { return }
-        $hasVise = (Test-Path (Join-Path $full "plugins\vise-luau.asi")) -or (Test-Path (Join-Path $full "vise_core.dll"))
+        $hasVise = (Test-Path -LiteralPath (Join-Path $full "plugins\vise-luau.asi")) -or (Test-Path -LiteralPath (Join-Path $full "vise_core.dll"))
         $script:vcosRunners += [PSCustomObject]@{ Label = $Label; Path = $full; HasVise = $hasVise }
     }
     $script:vcosRunners = @()
@@ -66,24 +68,18 @@ function Discover-Runners {
 }
 
 $targets = @()
-if ($TargetDirs -and $TargetDirs.Count -gt 0) {
+if ($TargetDirs.Count -gt 0 -or -not [string]::IsNullOrWhiteSpace($VodkaDir)) {
+    if ($TargetDirs.Count -eq 0) { $TargetDirs = @($VodkaDir) }
     foreach ($d in $TargetDirs) {
-        if (Test-Path $d) {
-            $p = (Resolve-Path $d).Path
-            if (Test-Path (Join-Path $p "target\release")) { $p = Join-Path $p "target\release" }
-            $targets += [PSCustomObject]@{ Label = (Split-Path -Leaf $p); Path = $p; HasVise = (Test-Path (Join-Path $p "plugins\vise-luau.asi")) }
-        }
+        if (-not (Test-Path -LiteralPath $d -PathType Container)) { throw "Invalid runner $d" }
+        $targets += [PSCustomObject]@{ Path = (Resolve-Path -LiteralPath $d).ProviderPath }
     }
-} elseif (-not [string]::IsNullOrWhiteSpace($VodkaDir) -and (Test-Path $VodkaDir)) {
-    $p = (Resolve-Path $VodkaDir).Path
-    if (Test-Path (Join-Path $p "target\release")) { $p = Join-Path $p "target\release" }
-    $targets += [PSCustomObject]@{ Label = (Split-Path -Leaf $p); Path = $p; HasVise = (Test-Path (Join-Path $p "plugins\vise-luau.asi")) }
 } else {
     $parentMods = Split-Path -Parent $PSScriptRoot
     $maybeRelease = Split-Path -Parent $parentMods
     Write-Host ""
     Write-Host "==================================================================" -ForegroundColor Cyan
-    Write-Host "  vcOS v1.0.2 - Multi-Runner Installer" -ForegroundColor Cyan
+    Write-Host ("  vcOS v1.1.0 - " + $(if ($Undo) { "Restore runtime" } else { "Install runtime" })) -ForegroundColor Cyan
     Write-Host "  (Vodka / PengVIn / VIctory-Bogdy / larp-more-better)" -ForegroundColor DarkCyan
     Write-Host "==================================================================" -ForegroundColor Cyan
     Write-Host ""
@@ -115,9 +111,9 @@ if ($TargetDirs -and $TargetDirs.Count -gt 0) {
         $targets = $detected
     } elseif ($pick.ToUpper() -eq "C") {
         $cp = Read-Host "Enter full path to runner folder (contains plugins\ and scripts\)"
-        if (-not [string]::IsNullOrWhiteSpace($cp) -and (Test-Path $cp)) {
-            $p = (Resolve-Path $cp).Path
-            $targets += [PSCustomObject]@{ Label = "Custom"; Path = $p; HasVise = (Test-Path (Join-Path $p "plugins\vise-luau.asi")) }
+        if (-not [string]::IsNullOrWhiteSpace($cp) -and (Test-Path -LiteralPath $cp -PathType Container)) {
+            $p = (Resolve-Path -LiteralPath $cp).ProviderPath
+            $targets += [PSCustomObject]@{ Label = "Custom"; Path = $p; HasVise = (Test-Path -LiteralPath (Join-Path $p "plugins\vise-luau.asi")) }
         }
     } else {
         foreach ($tok in ($pick -split ",")) {
@@ -133,37 +129,128 @@ if ($targets.Count -eq 0) {
     throw "No valid runner directory selected. Pass -VodkaDir <path> or -TargetDirs <path1>,<path2>."
 }
 
-$payload = Join-Path $PSScriptRoot "payload"
-$reqAsi = Join-Path $payload "plugins\vcos-overlay.asi"
-$reqLua = Join-Path $payload "scripts\vcos.luau"
-if (-not (Test-Path $reqAsi) -or -not (Test-Path $reqLua)) {
-    throw "vcOS payload files missing under $payload. Re-extract the release zip and try again."
+$payload = Join-Path $PSScriptRoot 'payload'
+$files = [ordered]@{
+    'plugins\vcos-overlay.asi' = 'plugins\vcos-overlay.asi'
+    'scripts\lib\vcos_network.luau' = 'scripts\lib\vcos_network.luau'
+    'scripts\vcos.luau' = 'scripts\vcos.luau'
 }
-
-foreach ($t in $targets) {
-    $dir = $t.Path
-    $pluginsDir = Join-Path $dir "plugins"
-    $scriptsDir = Join-Path $dir "scripts"
-    $modDir = Join-Path $dir "mods\vcOS"
-
-    Write-Host ""
-    Write-Host "--- Installing vcOS into: $($t.Label) ($dir) ---" -ForegroundColor Cyan
-    if (-not (Test-Path (Join-Path $pluginsDir "vise-luau.asi"))) {
-        Write-Host "  [!] VISE not detected — install VISE v0.9.8+ from https://github.com/letilav0/VISE/releases" -ForegroundColor Yellow
-    } else {
-        Write-Host "  VISE Runtime: [DETECTED]" -ForegroundColor Green
+# The allowlist, never a saved path or the contents of a user directory,
+# defines every file that this installer can change.
+$assets = @{
+    data = @('last_names.txt','names_female.txt','names_male.txt','occupations.txt','ped_models.txt','recent_updates.txt')
+    sfx = @('atm.mp3','eject.mp3','generic.mp3','new-target.mp3','rage.mp3','shock.mp3','waink_open.mp3')
+}
+foreach ($group in 'data','sfx') {
+    foreach ($name in $assets[$group]) {
+        $files["mods\vcOS\$group\$name"] = "scripts\vcos_$group\$name"
     }
-
-    New-Item -ItemType Directory -Force -Path $pluginsDir, $scriptsDir, (Join-Path $modDir "data"), (Join-Path $modDir "sfx") | Out-Null
-    Copy-Item -Force $reqAsi (Join-Path $pluginsDir "vcos-overlay.asi")
-    Copy-Item -Force $reqLua (Join-Path $scriptsDir "vcos.luau")
-    Copy-Item -Force (Join-Path $payload "scripts\vcos_data\*") (Join-Path $modDir "data\")
-    Copy-Item -Force (Join-Path $payload "scripts\vcos_sfx\*") (Join-Path $modDir "sfx\")
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $scriptsDir "vcos_data")
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $scriptsDir "vcos_sfx")
-    Write-Host "  [vcOS] Installed cleanly into $($t.Label)!" -ForegroundColor Green
+}
+$backupDir = 'mods\vcOS-runtime-backup'
+$recordFile = "$backupDir\original.json"
+function Assert-VcosFile([string]$Root, [string]$RelativePath) {
+    $node = $Root
+    foreach ($part in ($RelativePath -split '\\')) {
+        $node = Join-Path $node $part
+        $entry = Get-Item -LiteralPath $node -Force -ErrorAction SilentlyContinue
+        if ($entry -and ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Link at $node. Select a runner with regular mod and script directories."
+        }
+        if ($entry -and -not $entry.PSIsContainer -and $node -ne (Join-Path $Root $RelativePath)) {
+            throw "Expected a directory at $node."
+        }
+    }
+    if (Test-Path -LiteralPath $node -PathType Container) { throw "Expected a file at $node." }
 }
 
-Write-Host ""
-Write-Host "[vcOS] Done! Installed into $($targets.Count) runner(s). Existing VISE files were preserved." -ForegroundColor Green
-Write-Host ""
+function Get-VcosFileHash([string]$File) {
+    if (Test-Path -LiteralPath $File -PathType Leaf) { return (Get-FileHash -LiteralPath $File).Hash }
+    return 'absent'
+}
+
+function Copy-VcosFile([string]$Source, [string]$Target, [string]$Expected) {
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Target)) | Out-Null
+    Copy-Item -LiteralPath $Source -Destination $Target -Force
+    if ((Get-VcosFileHash $Target) -ne $Expected) { throw "Copy verification failed at $Target." }
+}
+
+$hashes = @{}
+foreach ($key in $files.Keys) {
+    $file = Join-Path $payload $files[$key]
+    $hashes[$key] = Get-VcosFileHash $file
+    if ($hashes[$key] -eq 'absent') { throw "Missing payload file $file." }
+}
+
+$plans = @()
+$unique = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+# Validate every selected runner, saved file and destination before writing anything.
+foreach ($target in $targets) {
+    $dir = $target.Path
+    if (Test-Path -LiteralPath (Join-Path $dir 'target\release\plugins\vise-luau.asi') -PathType Leaf) {
+        $dir = Join-Path $dir 'target\release'
+    }
+    if (-not $unique.Add($dir)) { continue }
+    $manifest = Join-Path $dir 'vise-bundle.json'
+    if (-not $Undo) {
+        if (-not (Test-Path -LiteralPath (Join-Path $dir 'plugins\vise-luau.asi') -PathType Leaf)) {
+            throw "Install VISE 0.9.10 with Luau in $dir first."
+        }
+        if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+            $version = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version
+            if ([version]$version -lt [version]'0.9.10') { throw "VISE $version in $dir is too old. Install 0.9.10 first." }
+        } else { Write-Warning "No VISE manifest in $dir. This build targets 0.9.10." }
+    }
+    Assert-VcosFile $dir $recordFile
+    $record = Join-Path $dir $recordFile
+    $existing = Test-Path -LiteralPath $record -PathType Leaf
+    $saved = [ordered]@{}
+    if ($existing) { $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json }
+    if ($Undo -and -not $existing) { throw "No saved vcOS install at $dir. Use the uninstaller for the installed version." }
+    foreach ($key in $files.Keys) {
+        Assert-VcosFile $dir $key
+        Assert-VcosFile $dir "$backupDir\$key"
+        $current = Get-VcosFileHash (Join-Path $dir $key)
+        if (-not $existing) {
+            $saved[$key] = $current
+            continue
+        }
+        $before = $saved.$key
+        if (-not $before -or ($before -ne 'absent' -and $before -ne (Get-VcosFileHash (Join-Path $dir "$backupDir\$key")))) {
+            throw "Backup checksum failed for $key in $dir."
+        }
+        if ($current -ne 'absent' -and $current -ne $before -and $current -ne $hashes[$key]) {
+            throw "Save local changes to $key before proceeding. Use the original package for rollback."
+        }
+    }
+    $plans += [PSCustomObject]@{ Root = $dir; Original = $saved; Record = $record; Existing = $existing }
+}
+
+foreach ($plan in $plans) {
+    $dir = $plan.Root
+    $action = if ($Undo) { 'Restore previous vcOS runtime' } else { 'Install vcOS runtime' }
+    if (-not $PSCmdlet.ShouldProcess($dir, $action)) { continue }
+    $saved = $plan.Original
+    if (-not $plan.Existing) {
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($plan.Record)) | Out-Null
+        foreach ($key in $files.Keys) {
+            if ($saved.$key -ne 'absent') {
+                Copy-VcosFile (Join-Path $dir $key) (Join-Path $dir "$backupDir\$key") $saved.$key
+            }
+        }
+        $saved | ConvertTo-Json | Set-Content -LiteralPath $plan.Record -Encoding UTF8
+    }
+    foreach ($key in $files.Keys) {
+        $dest = Join-Path $dir $key
+        if ($Undo) {
+            if ($saved.$key -ne 'absent') {
+                Copy-VcosFile (Join-Path $dir "$backupDir\$key") $dest $saved.$key
+            } elseif (Test-Path -LiteralPath $dest -PathType Leaf) {
+                Remove-Item -LiteralPath $dest -Force
+            }
+        } elseif ((Get-VcosFileHash $dest) -ne $hashes[$key]) {
+            Copy-VcosFile (Join-Path $payload $files[$key]) $dest $hashes[$key]
+        }
+    }
+    if ($Undo) { Remove-Item -LiteralPath $plan.Record -Force }
+    Write-Host "[vcOS] $action complete at $dir" -ForegroundColor Green
+}

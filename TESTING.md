@@ -1,0 +1,39 @@
+# Checking vcOS 1.1.0
+
+## Offline gameplay
+
+Use the Windows x64 Runner Bundle and Developer SDK from [VISE 0.9.10](https://github.com/letilav0/VISE/releases/tag/v0.9.10). Point `RunnerDir` at the extracted folder that contains `scripts`, `profiles` and `plugins`. The SDK contains the offline Luau host. From this checkout in PowerShell, substitute your paths and run both commands.
+
+```powershell
+.\tests\verify.ps1 -RunnerDir 'D:\VISE-Runner-Bundle-0.9.10-windows-x64' -TestExe 'D:\VISE-Offline-Luau-0.1.0-windows-x64\bin\vise-mod-test.exe'
+.\tests\install.tests.ps1
+```
+
+The first script checks the two entry files are identical. It runs the deployed Luau entry and network module with the runner's real plugin, libraries and 1.0.2.1 profile. The offline host simulates native responses and input. These tests check selection, cooldowns, money, cleanup, persistence, camera ownership, portrait requests, hot reload and keyboard controls. Keep both `vcos.luau` files in sync when editing.
+
+The second script uses isolated runners under the temporary directory. It covers preflight across multiple targets, source checkout resolution, previews, repeat installation, changed files, damaged backups and restoration. It prints the fixture directory for inspection. Pass `-Package` with an extracted vcOS folder to test a distribution instead.
+
+## Windows overlay
+
+Use stable Rust for x86_64-pc-windows-msvc and the Visual Studio C++ build tools with the Windows SDK. From the checkout with Cargo's default target directory, run each command after the preceding one succeeds.
+
+```powershell
+Set-Location .\vcos-overlay
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked --release
+Copy-Item -LiteralPath .\target\release\vcos_overlay.dll -Destination ..\payload\plugins\vcos-overlay.asi -Force
+```
+
+Build the plugin from the same source as the scripts before packaging. The overlay tests cover event decoding, bounds, profile data, display state and portrait geometry. They do not verify a running game's graphics surface.
+
+## Live acceptance before release
+
+Use a backed-up single-player save with [the gameplay guide](GAMEPLAY.md). Record the runner and build, window mode, display scaling, input device and any VISE errors.
+
+- [ ] Open and stow the scanner with both input methods. Check pedestrian and vehicle actions, standby, RC exit, phone focus and the fallback HUD with the overlay disabled.
+- [ ] Scan a physical ATM. Lose one trace, verify the lockout and win another. Watch for sparks and three drops. Compare the wallet before and after each pickup. Leave one behind until expiry and check for leftovers and duplicate payouts.
+- [ ] Enter CCTV, pan and zoom. Confirm remote profiling is read-only. Test disconnect, target loss, switching characters, timeout and script reload. The normal camera and controls should return.
+- [ ] Unlock both skill branches, test the duration, bonus, zoom and Relay and confirm purchased skills survive restart. Verify a failed action awards no XP.
+- [ ] With portraits off and then on, check a visible head, a partly obstructed head, focus loss and reopening. Test borderless and fullscreen separately. A blank game client crop is possible on some renderers.
+- [ ] If FruitBowl Play is present, change the filter, range and scale, stow the phone and confirm the scanner updates. Close the runner and test rollback against the original files.
