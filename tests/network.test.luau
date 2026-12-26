@@ -332,6 +332,35 @@ T.test("wallet cap pays the exact difference and an inconsistent reply cannot re
     T.assert_called("VISE::_ADD_CASH", 4)
 end)
 
+T.test("unchanged, falling and short balance replies retire a pickup without duplicate credits or XP", function()
+    local s = make()
+    beat(s)
+    T.fake_seq("VISE::_ADD_CASH", "i64", { 400, 400, 400, 399, 400, 401 })
+    for remaining = 2, 0, -1 do
+        s:world(1.25, me, player)
+        T.equal(#s.drops, remaining)
+        T.equal(s.status, "Wallet changed during credit")
+    end
+    s:world(2, me, player)
+    T.equal(paid, 0)
+    T.equal(s.xp, 0)
+    T.assert_called("VISE::_ADD_CASH", 6)
+end)
+
+T.test("an explicit inventory rejection permits a later collection when the wallet recovers", function()
+    local s = make()
+    beat(s)
+    T.fake_seq("VISE::_ADD_CASH", "i64", { 10, -1, 10, 260 })
+    s:world(1, me, player)
+    T.equal(#s.drops, 3)
+    T.equal(s.xp, 0)
+    s:world(1.1, me, player)
+    T.equal(#s.drops, 2)
+    T.equal(paid, 250)
+    T.equal(s.xp, 65)
+    T.assert_called("VISE::_ADD_CASH", 4)
+end)
+
 T.test("foreign camera ownership is respected on entry and loss of a live feed", function()
     local s = make()
     s.nodes[object] = { handle = object, model = terminal.model, x = 10, y = 10, z = 5 }

@@ -9,7 +9,11 @@ Use the Windows x64 Runner Bundle and Developer SDK from [VISE 0.9.10](https://g
 .\tests\install.tests.ps1
 ```
 
+With Python 3 available as `python`, add `-Validate` to `verify.ps1` to run the Runner Bundle's strict Luau validator. The temporary copy pairs only the mod's sources with their required VISE libraries. A warning or error fails the check.
+
 The first script checks the two entry files are identical. It runs the deployed Luau entry and gameplay modules with the runner's real plugin, libraries and 1.0.2.1 profile. The offline host simulates native responses and input. These tests check selection, cooldowns, money, cleanup, persistence, camera ownership, portrait requests, hot reload and keyboard controls. Keyboard tests solve both ATM modes from scanner activation through all three collections after stowing. They check the 64-bit bundle IDs, physics flags and the 2× payment. The board suite exercises 1,000 generated puzzles. Additional cases cover live Focus polling, alarms, LOS interruptions, escape rewards, a changed vehicle model and marker removal on reload. Keep both `vcos.luau` files in sync when editing.
+
+The cash tests also cover a full wallet, an unavailable inventory and conflicting balance changes. A rejection permits another collection. An unconfirmed write consumes its bundle without reporting success. The Panic test checks the affected pedestrian and the cooldown.
 
 The second script uses isolated runners under the temporary directory. It covers preflight across multiple targets, source checkout resolution, previews, repeat installation, edited modules, incomplete backups, a locked entry during replacement, partial-install rollback and restoration. It prints the fixture directory for inspection. Pass `-Package` with an extracted vcOS folder to test a distribution instead.
 

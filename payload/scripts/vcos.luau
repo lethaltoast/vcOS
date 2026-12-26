@@ -1933,7 +1933,7 @@ local function handle_actions(_step: number, me: string)
                 note_native_err("TASK::CLEAR_PED_SECONDARY_TASK", ok, err)
             end
             if has_native("TASK::CLEAR_PED_TASKS") then
-                local ok, err = pcall(vise.native.call, "TASK::CLEAR_PED_TASKS", "h,b,b->", t.handle, true, false)
+                local ok, err = pcall(vise.native.call, "TASK::CLEAR_PED_TASKS", "h,b->", t.handle, true)
                 note_native_err("TASK::CLEAR_PED_TASKS", ok, err)
             end
             if has_native("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS") then

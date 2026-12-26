@@ -217,15 +217,16 @@ function Network:credit(amount)
     if not wrote or not finite(after) then
         return 0, "Unconfirmed credit", true
     end
-    if after <= balance then
+    -- Only -1 is a documented rejection. A stale balance or unrelated
+    -- change after a write cannot prove that it is safe to issue it again.
+    if after == -1 then
         return 0, "Wallet rejected credit"
     end
-    if after > balance + delta then
+    if after ~= balance + delta then
         return 0, "Wallet changed during credit", true
     end
-    local paid = after - balance
-    self.api.cash(paid)
-    return paid
+    self.api.cash(delta)
+    return delta
 end
 
 function Network:probe(player, radius)

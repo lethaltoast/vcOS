@@ -37,7 +37,7 @@ A mistake or timeout locks a quick trace for 20 seconds. A Switchboard timeout l
 
 A win requests sparks and three physical bundles. The base total is $750–$1,800 for a quick trace or $1,500–$3,600 for Switchboard. Walk within 1.85 m of each marked drop within 35 seconds. You can stow the scanner. Another payout at the same spot takes two minutes. An outstanding set of drops blocks another ATM until you collect them or let them expire.
 
-The [VISE cash notes](https://github.com/letilav0/VISE/blob/v0.9.10/docs/re-deep/blips-and-cash-1.0.2.1.md) identify the three cash-pile models. A spawn request returns acceptance without an object handle. If streaming fails, you can still collect at the markers. A very late or unconfirmed prop can remain in the world. vcOS leaves uncertain objects alone. The script checks the wallet before and after credit and caps rewards at a $1,000,000 wallet balance.
+The [VISE cash notes](https://github.com/letilav0/VISE/blob/v0.9.10/docs/re-deep/blips-and-cash-1.0.2.1.md) identify the three cash-pile models. A spawn request returns acceptance without an object handle. If streaming fails, you can still collect at the markers. A very late or unconfirmed prop can remain in the world. vcOS leaves uncertain objects alone. The script checks the wallet before and after credit and caps rewards at a $1,000,000 wallet balance. An unavailable inventory allows a retry. An unexpected balance after a write retires that bundle without claiming XP or repeating the write.
 
 ### Profile and follow
 
