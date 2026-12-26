@@ -138,12 +138,13 @@ local STATE = {
     native_errors = {} :: { [string]: boolean },
     native_error_count = 0,
     crypto_drain = nil :: { handle: string, model: string, name: string, start_t: number, duration: number, reward: number }?,
-    spinout = nil :: { veh: string, elapsed: number, duration: number, dir: number, speed: number }?,
+    spinout = nil :: { veh: string, model: string, elapsed: number, duration: number, dir: number, speed: number }?,
     nearby_ped_handles = {} :: { string },
     shocked_peds = {} :: { { handle: string, model: string, start_t: number, wake_at: number, phase: string, followup_scream: boolean, recover_at: number } },
     in_game = false,
     owner = "" :: string,
     rc_veh = "" :: string,
+    rc_model = "" :: string,
     rc_speed = 0.0,
     rc_steer = 0.0,
     rc_exit_block_until = 0.0,
@@ -256,12 +257,15 @@ local RC_DISABLE_CONTROLS: { number } = {
     0xF8982F00, -- lock-on
 }
 
--- Verified GTA VI 1.0.2.1 ATM model names (pre-hashed once at startup via 64-bit vise.mm3_64)
+-- The three distinct robbery bundles listed by VISE's 1.0.2.1 cash
+-- reference. A known model at one slot must never satisfy a second one.
 local CASH_PROP_MODELS = {
-    mm3_upper("prop_am_com_cash_pile_pocket_01a"),
-    mm3_upper("prop_am_com_cash_roll_pocket_01a"),
+    mm3_upper("prop_am_com_cash_pile_used_02a"),
+    mm3_upper("prop_am_com_cash_pile_used_03a"),
+    mm3_upper("prop_am_com_cash_pile_used_04a"),
 }
 
+-- Verified GTA VI 1.0.2.1 ATM model names, hashed once at startup.
 local ATM_DEFS: { { model: string, hash64: string, valid_cached: boolean } } = {
     { model = "prop_am_atm_bankofliberty_01a", hash64 = mm3_upper("prop_am_atm_bankofliberty_01a"), valid_cached = false },
     { model = "prop_am_atm_conv_01a", hash64 = mm3_upper("prop_am_atm_conv_01a"), valid_cached = false },
@@ -747,9 +751,16 @@ local function ped_is_crypto(handle: string): boolean
     return (hash_str(handle .. ":crypto") % 4) == 0
 end
 
+-- Use one estimate for the Focus display and for the actual local action.
+-- A full wallet or failed inventory operation can still reduce the credit.
+local function skim_reward(handle: string): number
+    if ped_is_crypto(handle) then return 600 + (hash_str(handle .. ":amt") % 1900) end
+    return 40 + (hash_str(handle) % (math.max(CFG.skim_cap, 50) - 39))
+end
+
 local street = Network.new({
     hash = mm3_upper, seed = hash_str, error = note_native_err, exists = entity_exists,
-    project = project, crypto = ped_is_crypto, log = log, has = has_native,
+    project = project, crypto = ped_is_crypto, skim = skim_reward, log = log, has = has_native,
     sfx = play_sfx, cash = show_cash_popup, cashModels = CASH_PROP_MODELS,
     axis = pad_axis, down = key_is_down,
     feedChanged = function()
@@ -1168,6 +1179,11 @@ local function find_target(me: string, px: number, py: number, pz: number)
     if final_target == nil or final_target.handle ~= STATE.active_portrait_handle then
         STATE.hack_menu_open = false
     end
+    -- Bind the alarm command to the vehicle that was actually profiled.
+    if final_target and final_target.kind == "vehicle" and not final_target.model then
+        local ok, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", final_target.handle)
+        if ok and type(model) == "string" then final_target.model = string.upper(model) end
+    end
     STATE.target = final_target
     STATE.nearby_ped_handles = ped_list
     STATE.last_n_peds = n_peds
@@ -1418,14 +1434,19 @@ local function read_vehicle_frame(veh: string): (boolean, number, number, number
     return on_wheels, v_fwd, v_lat, vz, dfx, dfy, rx, ry, 1.0
 end
 
+local function stop_spinout()
+    local s = STATE.spinout
+    STATE.spinout = nil
+    if s and street:matches(s.veh, s.model) then claim_vehicle_control(s.veh, false) end
+end
+
 local function tick_spinout(step: number)
     local s = STATE.spinout
     if s == nil then
         return
     end
-    if not entity_exists(s.veh) or s.elapsed >= s.duration then
-        claim_vehicle_control(s.veh, false)
-        STATE.spinout = nil
+    if s.elapsed >= s.duration or not street:matches(s.veh, s.model) then
+        stop_spinout()
         return
     end
     s.elapsed += step
@@ -1616,10 +1637,11 @@ local function eject_vehicle_occupants(veh: string, me: string)
 end
 
 local function stop_rc_drive(_me: string)
-    if STATE.rc_veh ~= "" and entity_exists(STATE.rc_veh) then
+    if STATE.rc_veh ~= "" and street:matches(STATE.rc_veh, STATE.rc_model) then
         claim_vehicle_control(STATE.rc_veh, false)
     end
     STATE.rc_veh = ""
+    STATE.rc_model = ""
     STATE.rc_speed = 0.0
     STATE.rc_steer = 0.0
 end
@@ -1633,10 +1655,7 @@ local function release_actions()
     end
     table.clear(STATE.shocked_peds)
     if STATE.rc_veh ~= "" then stop_rc_drive("") end
-    if STATE.spinout then
-        claim_vehicle_control(STATE.spinout.veh,false)
-        STATE.spinout=nil
-    end
+    stop_spinout()
     STATE.crypto_drain=nil
     STATE.target=nil
     STATE.rc_wait_b_release = false
@@ -1669,7 +1688,7 @@ local function tick_rc_drive(step: number, me: string)
     if veh == "" then
         return
     end
-    if not entity_exists(veh) then
+    if not street:matches(veh, STATE.rc_model) then
         stop_rc_drive(me)
         toast("RC Link Lost")
         return
@@ -1868,7 +1887,7 @@ local function handle_actions(_step: number, me: string)
                 toast(string.format("Skim cooldown: %ds", rem))
             elseif ped_is_crypto(t.handle) then
                 if STATE.crypto_drain == nil or STATE.crypto_drain.handle ~= t.handle then
-                    local reward = 600 + (hash_str(t.handle .. ":amt") % 1900)
+                    local reward = skim_reward(t.handle)
                     STATE.crypto_drain = {
                         handle = t.handle,
                         model = t.model or "",
@@ -1882,8 +1901,7 @@ local function handle_actions(_step: number, me: string)
                     log(string.format("hack: crypto_start ped=%s reward=$%d", t.display_name, reward))
                 end
             else
-                local cap = math.max(CFG.skim_cap, 50)
-                local amt = 40 + (hash_str(t.handle) % (cap - 39))
+                local amt = skim_reward(t.handle)
                 local paid, why = street:credit(amt)
                 if paid > 0 then
                     street:earn("ped"..t.handle,15)
@@ -1971,12 +1989,18 @@ local function handle_actions(_step: number, me: string)
             toast("Panic / Flee!")
         end
     elseif t.kind == "vehicle" then
+        -- A streamed-out vehicle handle may be reassigned. Do not drive,
+        -- eject from, or release control on a different model.
+        if not t.model or t.model == "0X0000000000000000" or not street:matches(t.handle, t.model) then
+            STATE.target = nil
+            return
+        end
         if STATE.spinout and (pad_just_pressed("A") or key_just_pressed("ENTER") or pad_just_pressed("Y") or key_just_pressed("Q")) then
-            claim_vehicle_control(STATE.spinout.veh,false)
-            STATE.spinout = nil
+            stop_spinout()
         end
         if pad_just_pressed("A") or key_just_pressed("ENTER") then
             STATE.rc_veh = t.handle
+            STATE.rc_model = t.model
             STATE.rc_speed = 0.0
             STATE.rc_steer = 0.0
             claim_vehicle_control(t.handle, true)
@@ -1993,7 +2017,7 @@ local function handle_actions(_step: number, me: string)
             end
             -- Randomise spin-out direction cleanly between left (-1) and right (+1)
             local dir = if (math.floor(STATE.clock * 1000) + hash_str(t.handle)) % 2 == 0 then 1.0 else -1.0
-            STATE.spinout = { veh = t.handle, elapsed = 0.0, duration = 2.6, dir = dir, speed = 0.0 }
+            STATE.spinout = { veh = t.handle, model = t.model, elapsed = 0.0, duration = 2.6, dir = dir, speed = 0.0 }
             play_sfx("generic.mp3")
             log(string.format("veh_link: spin_out_start dir=%.0f dist=%.1fm", dir, t.dist))
             toast(if dir > 0 then "Spin Out (Right)!" else "Spin Out (Left)!")
@@ -2192,6 +2216,7 @@ vise.on_tick(function(dt: number)
         if paused == true then
             street:cancel()
             street:stopFX()
+            street.ops:stopAlarm()
         else
             release_links()
         end
@@ -2199,10 +2224,7 @@ vise.on_tick(function(dt: number)
         if STATE.rc_veh ~= "" then
             stop_rc_drive(me)
         end
-        if STATE.spinout ~= nil then
-            claim_vehicle_control(STATE.spinout.veh, false)
-            STATE.spinout = nil
-        end
+        stop_spinout()
         STATE.active = false
         STATE.target = nil
         STATE.peers = {}
@@ -2243,7 +2265,7 @@ vise.on_tick(function(dt: number)
         STATE.waink_hook_active = false
         STATE.dpad_hold = 0.0
         STATE.dpad_triggered = false
-    elseif not street.panel and (pad_up or keyboard_open) then
+    elseif not street:busy() and (pad_up or keyboard_open) then
         STATE.dpad_hold += step
         -- Match GTA VI's native WAiNK hold duration (~0.35s) so vcOS activates right with WAiNK
         if STATE.dpad_hold >= 0.35 and not STATE.dpad_triggered then
@@ -2254,7 +2276,7 @@ vise.on_tick(function(dt: number)
         end
     else
         -- Short tap (< 0.30s) opens/toggles the normal phone, NEVER WAiNK -> ensure vcOS is OFF
-        if STATE.dpad_hold > 0.01 and STATE.dpad_hold < 0.30 and not STATE.dpad_triggered then
+        if not street:busy() and STATE.dpad_hold > 0.01 and STATE.dpad_hold < 0.30 and not STATE.dpad_triggered then
             STATE.waink_latched = false
             STATE.waink_hook_active = false
         end
@@ -2310,10 +2332,7 @@ vise.on_tick(function(dt: number)
         if STATE.rc_veh ~= "" then
             stop_rc_drive(me)
         end
-        if STATE.spinout ~= nil then
-            claim_vehicle_control(STATE.spinout.veh, false)
-            STATE.spinout = nil
-        end
+        stop_spinout()
         STATE.target = nil
         STATE.peers = {}
         STATE.lt_locked = false
@@ -2328,7 +2347,8 @@ vise.on_tick(function(dt: number)
     end
 
     STATE.was_active = true
-    STATE.lt_locked = pad_axis("LT") > 0.35 and STATE.rc_veh == "" and not street:busy()
+    local focusHeld = (pad_axis("LT") > 0.35 or key_is_down("TAB")) and STATE.rc_veh == ""
+    STATE.lt_locked = focusHeld and not street:busy()
 
     if STATE.rc_wait_b_release then
         if pad_is_down("B") or key_is_down("BACKSPACE") then
@@ -2360,6 +2380,15 @@ vise.on_tick(function(dt: number)
         end
     end
 
+    -- Read the physical pad through VISE while a modal owns these inputs.
+    -- A board move must not trigger a short phone tap or change phone apps.
+    if street:busy() and has_native("PAD::DISABLE_CONTROL_ACTION") then
+        for _,key in ipairs({"UP","LEFT","RIGHT","DOWN","SELECT"}) do
+            local hash = vise.joaat("INPUT_CELLPHONE_"..key)
+            pcall(vise.native.call,"PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,hash,true)
+            pcall(vise.native.call,"PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",2,hash,true)
+        end
+    end
     if street.view and has_native("PAD::DISABLE_CONTROL_ACTION") then
         for _,control in ipairs({"INPUT_MOVE_LR","INPUT_MOVE_UD","INPUT_LOOK_LR","INPUT_LOOK_UD"}) do
             pcall(vise.native.call,"PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,vise.joaat(control),true)
@@ -2416,6 +2445,12 @@ vise.on_tick(function(dt: number)
     if not handled and (not street:busy() or key_just_pressed("F10")) and STATE.clock >= STATE.rc_exit_block_until then
         handle_actions(step, me)
     end
+    street.ops:focusTick(focusHeld and STATE.enabled, STATE.target, me, CFG.scan_radius)
+    if street.ops.focus and has_native("PAD::DISABLE_CONTROL_ACTION") then
+        for _,control in ipairs({"INPUT_AIM","INPUT_SELECT_WEAPON"}) do
+            pcall(vise.native.call,"PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,vise.joaat(control),true)
+        end
+    end
     -- Re-check B right after tick_rc_drive so disconnecting RC never stows WAiNK on the same frame
     if STATE.b_consumed_rc then
         STATE.b_consumed_rc = false
@@ -2432,7 +2467,7 @@ vise.ui.on_hud(function()
         return
     end
 
-    street:draw(w,h,STATE.active and STATE.enabled and STATE.rc_veh=="")
+    street:draw(w,h,STATE.active and STATE.enabled and STATE.rc_veh=="", if STATE.target then STATE.target.kind else nil)
     if not STATE.active or street.challenge or street.panel or street.overlayUntil > street.clock then return end
 
     -- Toast

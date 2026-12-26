@@ -1204,6 +1204,9 @@ fn parse_prompt_rows(prompts: &str, crypto_pct: u8) -> Vec<(&'static str, String
         rows.push(with_cd("A", "View CCTV"));
     } else if prompts.contains("Hack ATM") {
         rows.push(with_cd("A", "Hack ATM"));
+        if prompts.contains("Switchboard") {
+            rows.push(with_cd("X", "Switchboard 2x"));
+        }
     } else if prompts.contains("Jackpot") {
         rows.push(with_cd("A", "Jackpot ATM"));
     }
@@ -1985,7 +1988,7 @@ pub unsafe extern "C" fn vise_plugin_init(
         }
     }
     if let Some(log) = h.log {
-        log(h.ctx, 2, ViseStrView::from_static("vcos-overlay 0.3.0: transparent overlay initialized"));
+        log(h.ctx, 2, ViseStrView::from_static(concat!("vcos-overlay ", env!("CARGO_PKG_VERSION"), " initialized")));
     }
     VISE_OK
 }
@@ -2083,6 +2086,16 @@ mod tests {
         for invalid in ["", "../atm.mp3", "other.mp3", "atm.mp3\0", "file:///atm.mp3", "atm.mp3 wait"] {
             assert_eq!(sound_name(invalid), None);
         }
+    }
+
+    #[test]
+    fn advanced_atm_prompt_preserves_quick_trace_and_respects_availability() {
+        let rows = parse_prompt_rows("[A] Hack ATM   [X] Switchboard 2x", 0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "A");
+        assert_eq!(rows[1], ("X", "Switchboard 2x".to_owned(), 0.0, 0.0));
+        assert_eq!(parse_prompt_rows("[A] Hack ATM", 0).len(), 1);
+        assert!(parse_prompt_rows("", 0).is_empty());
     }
 
     #[test]

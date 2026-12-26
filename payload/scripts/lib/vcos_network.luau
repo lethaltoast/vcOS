@@ -1,6 +1,8 @@
 --!nonstrict
 -- Street network for vcOS. All natives run on the script thread.
 -- The HUD consumes projected points and never calls game natives itself.
+local Operations = require("vcos_operations")
+local Board = require("vcos_switchboard")
 local Network = {}
 Network.__index = Network
 
@@ -11,7 +13,10 @@ local SKILLS = {
     { name = "Overflow", detail = "25% more cash per bundle", parent = 1 },
     { name = "Optics", detail = "CCTV zoom up to 4x" },
     { name = "Relay", detail = "Hop between nearby cameras", parent = 3 },
+    { name = "Cover", detail = "Hold Shadow progress for a 1.5s gap" },
+    { name = "Inside Man", detail = "Shadow takes 6s and pays 25% more", parent = 5 },
 }
+local MENU_ROWS = #SKILLS + 1
 local KEYS = { "A", "X", "Y" }
 local KBD = { "ENTER", "E", "Q" }
 
@@ -95,8 +100,9 @@ function Network.new(api)
             table.insert(self.models, model)
         end
     end
-    local mask = read("street_skills", 15)
-    self.points = math.min(4, math.floor(self.xp / 100))
+    self.ops = Operations.new(self, read("street_contracts", 999999))
+    local mask = read("street_skills", 2 ^ #SKILLS - 1)
+    self.points = math.min(#SKILLS, math.floor(self.xp / 100))
     for i, s in ipairs(SKILLS) do
         if bit32.btest(mask, 2 ^ (i - 1)) and self.points > 0 and (not s.parent or self.skills[s.parent]) then
             self.skills[i] = true
@@ -181,9 +187,9 @@ function Network:earn(id, amount)
         return
     end
     self.seen[id] = self.clock + 120
-    local before = math.min(4, math.floor(self.xp / 100))
+    local before = math.min(#SKILLS, math.floor(self.xp / 100))
     self.xp = math.min(999999, self.xp + amount)
-    local delta = math.min(4, math.floor(self.xp / 100)) - before
+    local delta = math.min(#SKILLS, math.floor(self.xp / 100)) - before
     self.points += delta
     save("street_xp", self.xp)
     self:notice(
@@ -258,19 +264,22 @@ function Network:describe(t)
         elseif seconds > 0 then "Terminal locked"
         elseif busy then "Collect the cash"
         else "Cash dispenser online"
-    t.job_line = if cam then "Pan and zoom   /   Live profiler" else "Match 3 signals before the trace"
+    t.job_line = if cam then "Pan and zoom   /   Live profiler" else "Quick trace or double payout"
     t.age_line = string.format(
         "%.0fm   /   %s",
         t.dist,
         if cam then "Local feed" elseif seconds > 0 then seconds .. "s" else "Local access"
     )
-    t.prompts = if cam then "[A] View CCTV" elseif seconds > 0 or busy then "" else "[A] Hack ATM"
+    t.prompts = if cam
+        then "[A] View CCTV"
+        elseif seconds > 0 or busy then ""
+        else "[A] Hack ATM   [X] Switchboard 2x"
     t.display_name, t.display_initials, t.display_fact = t.name, t.initials, t.fact
     t.display_job, t.display_age = t.job_line, t.age_line
     return t
 end
 
-function Network:startATM(t, me)
+function Network:startATM(t, me, advanced)
     if not t.model or not self:matches(t.handle, t.model) then
         self:notice("Terminal unavailable")
         return
@@ -285,23 +294,25 @@ function Network:startATM(t, me)
         return
     end
     local seed = self.api.seed(id .. "/" .. math.floor(self.clock * 5))
+    local board = if advanced then Board.new(seed) else nil
     local sequence = {}
     for i = 1, 3 do
         sequence[i] = seed % 3 + 1
         seed = math.floor(seed / 3)
     end
-    local duration = if self.skills[1] then 9 else 6
+    local duration = (if advanced then 32 else 6) + (if self.skills[1] then 3 else 0)
     self.challenge = {
         at = table.clone(t),
         id = id,
         me = me,
         sequence = sequence,
+        board = board,
         index = 1,
         deadline = self.clock + duration,
         duration = duration,
-        reward = 750 + seed % 1051,
+        reward = (750 + seed % 1051) * (if advanced then 2 else 1),
     }
-    -- Warm the two physics models during the challenge. The queued VISE
+    -- Warm the physics models during the challenge. The queued VISE
     -- creation requests keep their own streaming references afterwards.
     self.loadedModels = {}
     for _, model in ipairs(self.api.cashModels) do
@@ -403,7 +414,7 @@ function Network:dispense(job, player)
     for i = 1, 3 do
         local side = (i - 2) * 0.86
         local p = position(t.x + dx * 0.72 - dy * side, t.y + dy * 0.72 + dx * side, t.z + 0.63)
-        local m = self.api.cashModels[(i - 1) % 2 + 1]
+        local m = self.api.cashModels[i] or ""
         local d = {
             model = m,
             origin = p,
@@ -411,6 +422,7 @@ function Network:dispense(job, player)
             me = job.me,
             id = job.id,
             born = self.clock,
+            xp = if job.board then 100 else 65,
             expires = self.clock + 35,
             amount = math.floor(total / 3) + (if i == 2 then total % 3 else 0),
             vx = dx * 1.1 - dy * side,
@@ -462,6 +474,7 @@ end
 
 function Network:world(dt, me, player)
     self.clock += dt
+    self.ops:tick(me, player)
     self:burstTick()
     if self.clock >= self.nextGrant then
         self.nextGrant = self.clock + 5
@@ -486,7 +499,7 @@ function Network:world(dt, me, player)
             then
                 local paid, why, uncertain = self:credit(d.amount)
                 if paid > 0 then
-                    self:earn("atm" .. d.id, 65)
+                    self:earn("atm" .. d.id, d.xp)
                     self:notice("+$" .. paid .. " collected   /   " .. (#self.drops - 1) .. " remaining")
                     self.nextPickup = self.clock + 0.22
                     remove = true
@@ -592,7 +605,7 @@ function Network:connect(h, player, me)
     end
 end
 
-function Network:cameraTick(dt, player, me, radius)
+function Network:cameraTick(dt, player, me, radius, target)
     local v = self.view
     local ok, rendering = self:call("CAMERA::IS_CAM_RENDERING", "i32->b", v.cam)
     if
@@ -615,6 +628,10 @@ function Network:cameraTick(dt, player, me, radius)
         self:earn("cam" .. site(v.node), 35)
     end
     local a = self.api
+    if a.pressed("RB", "K") then
+        self.ops:tag(target, player, me, radius)
+        return
+    end
     if a.pressed("Y", "Q") and self.skills[4] then
         local targets = {}
         for h, node in pairs(self.nodes) do
@@ -649,6 +666,7 @@ function Network:cameraTick(dt, player, me, radius)
 end
 
 function Network:cancel()
+    self.ops.focus = nil
     if self.challenge then
         self:stopFX()
         self:releaseModels()
@@ -660,6 +678,7 @@ end
 
 function Network:reset()
     self:cancel()
+    self.ops:cleanup()
     self:stopFX()
     for _, d in ipairs(self.drops) do
         self:release(d)
@@ -704,6 +723,10 @@ end
 
 function Network:input(dt, me, player, t, radius)
     local a = self.api
+    if self.ops.job and a.pressed("LS", "T") then
+        self.ops:finish("Shadow cancelled")
+        return true
+    end
     if self.challenge then
         local q = self.challenge
         local at = self:matches(q.at.handle, q.at.model) and self:pos(q.at.handle)
@@ -719,6 +742,17 @@ function Network:input(dt, me, player, t, radius)
         then
             self:cancel()
             self:notice("Signal lost")
+            return true
+        end
+        if q.board then
+            if self.clock >= q.deadline then
+                self.locked[q.id] = self.clock + 45
+                self:cancel()
+                self:notice("Trace complete   /   Locked for 45s")
+            elseif q.board:input(a.pressed) then
+                self.challenge = nil
+                self:dispense(q, player)
+            end
             return true
         end
         local key
@@ -741,31 +775,35 @@ function Network:input(dt, me, player, t, radius)
         end
         return true
     elseif self.view then
-        self:cameraTick(dt, player, me, radius)
+        self:cameraTick(dt, player, me, radius, t)
         return true
     elseif a.pressed("RB", "K") then
         self.panel = not self.panel
         return true
     elseif self.panel then
         if a.pressed("DPAD_UP", "UP") then
-            self.selection = (self.selection - 2) % 5 + 1
+            self.selection = (self.selection - 2) % MENU_ROWS + 1
         end
         if a.pressed("DPAD_DOWN", "DOWN") then
-            self.selection = self.selection % 5 + 1
+            self.selection = self.selection % MENU_ROWS + 1
         end
         if a.pressed("A", "ENTER") then
             self:buy()
         end
         return true
+    elseif t and t.kind == "vehicle" and a.pressed("DPAD_RIGHT", "R") then
+        self.ops:decoy(t, player, radius)
+        return true
     elseif t and (t.kind == "atm" or t.kind == "cctv") then
+        local advanced = t.kind == "atm" and a.pressed("X", "E")
         if
             t.dist <= radius
-            and a.pressed("A", "ENTER")
+            and (advanced or a.pressed("A", "ENTER"))
             and a.exists(t.handle)
             and a.project(t.x, t.y, t.z + (if t.kind == "atm" then 0.55 else 0))
         then
             if t.kind == "atm" then
-                self:startATM(t, me)
+                self:startATM(t, me, advanced)
             else
                 self:connect(t.handle, player, me)
             end
@@ -802,7 +840,45 @@ function Network:head(t)
     return on, sx, sy, span, label
 end
 
-function Network:draw(w, h, active)
+-- A close group of three bundles often projects onto the same few
+-- pixels. Keep the labels apart without changing the collection points.
+function Network.layoutDrops(drops, w, h)
+    local labels = {}
+    if w < 72 or h < 88 then
+        return labels
+    end
+    -- Leave the bottom strip for collection notices and the controls.
+    local bottom = math.max(60, h - 111)
+    local function free(x, y)
+        if y < 4 or y > bottom then
+            return false
+        end
+        for _, item in ipairs(labels) do
+            if math.abs(item.x - x) < 67 and math.abs(item.y - y) < 26 then
+                return false
+            end
+        end
+        return true
+    end
+    for _, d in ipairs(drops) do
+        if d.visible and finite(d.sx) and finite(d.sy) then
+            local ax, ay = math.clamp(w * d.sx, 1, w - 1), math.clamp(h * d.sy, 1, h - 1)
+            local x, y = math.clamp(ax - 32, 4, w - 68), math.clamp(ay - 12, 4, bottom)
+            -- The model caps a batch at three. Try up first, then down.
+            for step = 0, 4 do
+                local offset = math.ceil(step / 2) * 27 * (if step % 2 == 0 then 1 else -1)
+                if free(x, y + offset) then
+                    table.insert(labels, { x = x, y = y + offset, ax = ax, ay = ay, amount = d.amount })
+                    break
+                end
+            end
+        end
+    end
+    return labels
+end
+
+function Network:draw(w, h, active, targetKind)
+    self.ops:draw(w, h, active)
     local ui = vise.ui
     local function text(x, y, v, bright)
         if bright then
@@ -815,11 +891,16 @@ function Network:draw(w, h, active)
         ui.draw_rect(x, y, width, height, 0.03, 0.065, 0.085, 0.94, 4)
         ui.draw_rect(x, y, 3, height, 0.20, 0.85, 0.81, 1, 0)
     end
-    for _, d in ipairs(self.drops) do
-        if d.visible then
-            local x, y = d.sx * w - 29, d.sy * h - 12
-            box(x, y, 64, 23)
-            text(x + 8, y + 3, "$" .. d.amount, true)
+    if #self.drops > 0 and not self.panel and not self.view then
+        local labels = Network.layoutDrops(self.drops, w, h)
+        for _, item in ipairs(labels) do
+            if math.abs(item.y + 12 - item.ay) > 14 then
+                ui.draw_line(item.ax, item.ay, item.x + 32, item.y + 12, 0.27, 0.92, 0.84, 0.9, 1.5)
+            end
+        end
+        for _, item in ipairs(labels) do
+            box(item.x, item.y, 64, 23)
+            text(item.x + 8, item.y + 3, "$" .. item.amount, true)
         end
     end
     if self.clock < self.statusUntil then
@@ -832,6 +913,10 @@ function Network:draw(w, h, active)
     if self.challenge then
         local q = self.challenge
         local left = math.max(0, q.deadline - self.clock)
+        if q.board then
+            q.board:draw(w, h, left, q.duration)
+            return
+        end
         local x, y = w / 2 - 190, h - 201
         box(x, y, 380, 112)
         text(x + 16, y + 10, string.format("ATM   /   ROUTE SIGNALS          TRACE %.1fs", left), true)
@@ -846,22 +931,31 @@ function Network:draw(w, h, active)
         ui.draw_rect(x + 3, y + 108, 377 * left / q.duration, 4, 0.98, 0.57, 0.21, 1, 0)
     elseif self.view then
         local v = self.view
-        local msg = string.format("CCTV   /   %dx     RS or arrows: Pan     X/E: Zoom     B: Exit", v.zoom)
-        box(w / 2 - 231, h - 138, 462, if self.skills[4] then 52 else 30)
+        local msg = string.format("CCTV   /   %dx     RS or arrows   /   X or E zoom   /   B exit", v.zoom)
+        box(w / 2 - 231, h - 138, 462, 52)
         text(w / 2 - 219, h - 132, msg, true)
-        if self.skills[4] then
-            text(w / 2 - 219, h - 111, "Y or Q   /   Next camera")
+        if not self.ops.focus and targetKind == "ped" then
+            box(18, h - 59, 220, 28)
+            text(29, h - 53, "Hold LT / Tab   Focus", true)
         end
+        local tag = if self.ops.job then "Shadow active" else "RB / K   Tag pedestrian"
+        text(w / 2 - 219, h - 111, tag .. (if self.skills[4] then "       Y / Q   Next camera" else ""))
     elseif self.panel then
-        local x, y = w / 2 - 184, h / 2 - 144
-        box(x, y, 368, 288)
+        local height = 123 + MENU_ROWS * 33
+        local x, y = w / 2 - 184, h / 2 - height / 2
+        box(x, y, 368, height)
         text(
             x + 16,
             y + 15,
-            string.format("SKILLS    /    %d XP    /    %d POINTS", self.xp, self.points),
+            string.format(
+                "SKILLS    /    %d XP    /    %d %s",
+                self.xp,
+                self.points,
+                if self.points == 1 then "POINT" else "POINTS"
+            ),
             true
         )
-        for i = 1, 5 do
+        for i = 1, MENU_ROWS do
             local top = y + 44 + (i - 1) * 33
             local selected = self.selection == i
             if selected then
@@ -882,10 +976,23 @@ function Network:draw(w, h, active)
             text(x + 284, top + 7, label, selected)
         end
         local s = SKILLS[self.selection]
-        text(x + 16, y + 219, if s then s.detail else "Game window only   /   No images saved", true)
-        text(x + 16, y + 255, "Up / Down     A: Select     B: Close")
+        text(x + 16, y + height - 69, if s then s.detail else "Game window only   /   No images saved", true)
+        text(x + 16, y + height - 33, "Up / Down   A or Enter   B or Backspace")
     else
-        box(18, h - 59, 192, 28)
+        if targetKind == "ped" and not self.ops.focus then
+            box(18, h - 91, 220, 28)
+            text(29, h - 85, "Hold LT / Tab   Focus", true)
+        elseif targetKind == "vehicle" then
+            box(18, h - 91, 222, 28)
+            local left = math.ceil(self.ops.alarmUntil - self.clock)
+            text(
+                29,
+                h - 85,
+                if left > 0 then "Decoy in " .. left .. "s" else "D-pad Right / R   Decoy",
+                left <= 0
+            )
+        end
+        box(18, h - 59, 220, 28)
         text(29, h - 53, "RB / K   Skills   " .. self.xp .. " XP", true)
     end
 end

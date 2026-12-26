@@ -22,7 +22,7 @@ local function make(keepProgress)
     T.fake("OBJECT::GET_CLOSEST_OBJECT_OF_TYPE", "h", 0)
     T.fake("CAMERA::IS_GAMEPLAY_CAM_RENDERING", "b", true)
     return Network.new({
-        cashModels = { "0X0000000000000064", "0X0000000000000065" },
+        cashModels = { "0X0000000000000064", "0X0000000000000065", "0X0000000000000066" },
         log = function(s)
             table.insert(notices, s)
         end,
@@ -141,7 +141,80 @@ T.test("negative inventory replies, wallet limit and expiry are handled", functi
     T.equal(s.xp, before)
 end)
 
-T.test("XP cooldowns are per site, skill points stop at four and invalid purchases do not survive", function()
+local function solveBoard(s)
+    local layout = require("vcos_switchboard").layout(21)
+    local p = s.challenge.board
+    for i = 1, 12 do
+        p.selected = i
+        for _ = 1, 3 do
+            if not s.challenge or p.tiles[i] == layout[i] then
+                break
+            end
+            press(s, "A")
+        end
+    end
+    T.equal(s.challenge, nil)
+end
+
+T.test("solving the ATM board doubles the three drops and awards one point only on collection", function()
+    local s = make()
+    press(s, "X")
+    T.truthy(s.challenge.board)
+    T.equal(s.challenge.duration, 32)
+    solveBoard(s)
+    T.equal(#s.drops, 3)
+    T.equal(s.drops[1].amount + s.drops[2].amount + s.drops[3].amount, 1500)
+    T.equal(s.xp, 0)
+    T.assert_not_called("VISE::_ADD_CASH")
+    T.fake_seq("VISE::_ADD_CASH", "i64", { 0, 500, 500, 1000, 1000, 1500 })
+    for _ = 1, 5 do
+        s:world(1, me, player)
+    end
+    T.equal(#s.drops, 0)
+    T.equal(paid, 1500)
+    T.equal(s.xp, 100)
+    T.equal(s.points, 1)
+    press(s, "A")
+    T.equal(s.challenge, nil)
+    T.assert_called("VISE::_ADD_CASH", 6)
+end)
+
+T.test("board timeout locks both games for 45s and aborting or moving away releases streaming", function()
+    local s = make()
+    press(s, "X")
+    s:world(32, me, player)
+    press(s, "X")
+    T.equal(s.challenge, nil)
+    s:world(44, me, player)
+    press(s, "A")
+    press(s, "X")
+    T.equal(s.challenge, nil)
+    s:world(1, me, player)
+    press(s, "X")
+    T.truthy(s.challenge.board)
+    s:input(0.1, me, { x = 10, y = 80, z = 5 }, terminal, 14)
+    T.equal(s.challenge, nil)
+    press(s, "X")
+    s:cancel()
+    T.assert_called("STREAMING::REMOVE_NAMED_PTFX_ASSET", 3)
+    T.assert_called("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", 9)
+    T.assert_not_called("VISE::_CREATE_OBJECT")
+    T.assert_not_called("VISE::_ADD_CASH")
+end)
+
+T.test("Buffer and Overflow apply to the advanced ATM route as well", function()
+    local s = make()
+    s.skills[1], s.skills[2] = true, true
+    press(s, "X")
+    T.equal(s.challenge.duration, 35)
+    solveBoard(s)
+    T.equal(s.drops[1].amount + s.drops[2].amount + s.drops[3].amount, 1875)
+    s:reset()
+    T.equal(#s.drops, 0)
+    T.assert_not_called("VISE::_ADD_CASH")
+end)
+
+T.test("XP cooldowns are per site, skill points stop at six and invalid purchases do not survive", function()
     local s = make()
     s:earn("cam-1", 35)
     s:earn("cam-1", 35)
@@ -152,10 +225,10 @@ T.test("XP cooldowns are per site, skill points stop at four and invalid purchas
     s:earn("cam-1", 35)
     T.equal(s.xp, 135)
     s:earn("training", 500)
-    T.equal(s.points, 4)
+    T.equal(s.points, 6)
     vise.storage.set("street_skills", 10)
     local restored = make(true)
-    T.equal(restored.points, 4)
+    T.equal(restored.points, 6)
     T.equal(restored.skills[2], nil)
     T.equal(restored.skills[4], nil)
     vise.storage.set("street_xp", 100)
@@ -216,7 +289,7 @@ T.test("only an exact new prop at its origin is kicked and removed on expiry", f
     beat(s)
     local d = s.drops[3]
     T.fake("OBJECT::GET_CLOSEST_OBJECT_OF_TYPE", "h", 12)
-    T.fake("ENTITY::GET_ENTITY_MODEL", "u64", 100)
+    T.fake("ENTITY::GET_ENTITY_MODEL", "u64", 102)
     T.fake("ENTITY::GET_ENTITY_COORDS", "v3", d.origin.x, d.origin.y, d.origin.z)
     s:world(0.05, me, player)
     T.equal(d.handle, T.handle(12))
@@ -292,7 +365,7 @@ T.test("live portrait requests are opt-in and project a head-sized crop only for
     T.equal(span, 0)
     T.truthy(string.find(details, "Wallet", 1, true))
     T.assert_not_called("PED::GET_PED_BONE_COORDS")
-    s.selection = 5
+    s.selection = 7
     s:buy()
     local valid, _, _, height = s:head(t)
     T.truthy(valid)
@@ -342,4 +415,27 @@ T.test("a different camera taking over during startup is never switched off by a
     T.assert_called("CAMERA::DESTROY_CAM", 1)
     T.assert_called("CAMERA::RENDER_SCRIPT_CAMS", 1)
     T.equal(s.xp, before)
+end)
+
+T.test("projected bundle labels stay separated and on screen even at clipped corners", function()
+    for _, size in ipairs({ { 640, 360 }, { 1280, 720 }, { 1920, 1080 }, { 3440, 1440 }, { 3840, 2160 } }) do
+        local w, h = unpack(size)
+        for _, u in ipairs({ -0.05, 0, 0.5, 1, 1.05 }) do
+            for _, v in ipairs({ -0.05, 0, 0.5, 1, 1.05 }) do
+                local ds = { { visible = false } }
+                for i = 1, 3 do
+                    table.insert(ds, { visible = true, sx = u, sy = v, amount = 600 + i })
+                end
+                local labels = Network.layoutDrops(ds, w, h)
+                T.equal(#labels, 3)
+                for i, k in ipairs(labels) do
+                    T.truthy(k.x >= 0 and k.y >= 0 and k.x + 64 <= w and k.y + 23 <= h - 80)
+                    for j = 1, i - 1 do
+                        T.truthy(math.abs(labels[j].y - k.y) >= 26)
+                    end
+                end
+            end
+        end
+        T.wait(0)
+    end
 end)
