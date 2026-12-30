@@ -18,21 +18,14 @@ Hold **DPAD Up** to bring up your scanner — nearby peds and vehicles light up 
 - **Real Shock Phone &amp; Panic Physics:** **`Shock Phone`** fires authentic stun-gun reactions; **`Panic / Flee`** fires a 0-damage near-miss shot beside unarmed NPCs (or sparks armed peds).
 - **Native `Pause → VISE PLUGINS → vcOS Profiler`:** Direct native Pause settings page for WAiNK HUD, Filter, Scan Radius, UI Scale, City Blackout Protocol, and Vehicle Durability Hacks.
 
-### Fresh v1.1.0 Action Clips
-
-| Center-Reticle Ped Profiler | Zero-Lag RC Drive &amp; Car Surfing |
-| :---: | :---: |
-| ![Ped Profiler v1.1.0](docs/media/vcos-ped-profiler-v11.gif) | ![RC Vehicle & Car Surfing v1.1.0](docs/media/vcos-rc-surfing-v11.gif) |
-
-| Stun-Bullet Shock Phone | Purple Vehicle Link &amp; Spin Out |
-| :---: | :---: |
-| ![Shock Phone v1.1.0](docs/media/vcos-shock-ped-v11.gif) | ![Vehicle Spin Out v1.1.0](docs/media/vcos-vehicle-spinout-v11.gif) |
-
 ---
 
 ## Showcase
 
-### Live Pedestrian Profiler
+### Live Pedestrian Profiler &amp; Signal Tether
+<p align="center">
+  <img src="docs/media/vcos-ped-profiler-v11.gif" width="100%" alt="vcOS Center-Reticle Pedestrian Profiler &amp; Jagged Signal Tether" />
+</p>
 
 ![Pedestrian profile example](docs/media/ped-profile-briella.jpg)
 
@@ -44,20 +37,35 @@ Hold **DPAD Up** to bring up your scanner — nearby peds and vehicles light up 
 
 ### Hacking in Action
 
+#### Shock Phone (Stun-Gun Reaction)
+<p align="center">
+  <img src="docs/media/vcos-shock-ped-v11.gif" width="100%" alt="vcOS Shock Phone Stun" />
+</p>
+
+#### Remote Control Driving &amp; Vehicle Surfing
+<p align="center">
+  <img src="docs/media/vcos-rc-surfing-v11.gif" width="100%" alt="vcOS Zero-Lag RC Driving &amp; Car Surfing" />
+</p>
+
+#### Purple Vehicle Link &amp; Spin Out
+<p align="center">
+  <img src="docs/media/vcos-vehicle-spinout-v11.gif" width="100%" alt="vcOS Purple Vehicle Link &amp; Spin Out" />
+</p>
+
 #### Skim Cash &amp; Crypto Drain
-![Skim Cash / Crypto Drain](docs/media/skim-money.gif)
+<p align="center">
+  <img src="docs/media/skim-money.gif" width="100%" alt="Skim Cash / Crypto Drain" />
+</p>
 
 #### Panic / Flee
-![Panic / Flee](docs/media/panic-flee.gif)
-
-#### Remote Control Driving
-![RC Drive](docs/media/vehicle-remote.gif)
+<p align="center">
+  <img src="docs/media/panic-flee.gif" width="100%" alt="Panic / Flee" />
+</p>
 
 #### Force-Eject All
-![Eject All](docs/media/vehicle-eject.gif)
-
-#### Random Spin Out
-![Spin Out](docs/media/vehicle-spin-out.gif)
+<p align="center">
+  <img src="docs/media/vehicle-eject.gif" width="100%" alt="Eject All" />
+</p>
 
 #### Compact Vehicle Link Card
 ![Vehicle Link](docs/media/vehicle-link.jpg)
