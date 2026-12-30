@@ -4,6 +4,7 @@
 //! does not attach to the swap chain. Live portrait crops are opt-in.
 
 mod profile_db;
+mod vise_settings;
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, OsStr};
@@ -95,14 +96,31 @@ pub struct VisePluginInfoV1 {
 }
 
 #[repr(C)]
+pub struct VisePauseEntryDescV1 {
+    pub size: u32,
+    pub flags: u32,
+    pub label: ViseStrView,
+    pub on_select: Option<unsafe extern "C" fn(*mut c_void, ViseHandle) -> i32>,
+    pub on_command: Option<unsafe extern "C" fn(*mut c_void, ViseHandle, *const c_void) -> i32>,
+    pub user: *mut c_void,
+}
+
+#[repr(C)]
 pub struct ViseHostApiV1 {
     pub size: u32,
     pub abi_major: u16,
     pub abi_minor: u16,
     pub ctx: *mut c_void,
     pub log: Option<unsafe extern "C" fn(*mut c_void, i32, ViseStrView)>,
-    pub register_tick: *const c_void,
-    pub unregister_tick: *const c_void,
+    pub register_tick: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            unsafe extern "C" fn(*mut c_void, f64),
+            *mut c_void,
+            *mut ViseHandle,
+        ) -> i32,
+    >,
+    pub unregister_tick: Option<unsafe extern "C" fn(*mut c_void, ViseHandle) -> i32>,
     pub query_capability: *const c_void,
     pub register_ui: *const c_void,
     pub unregister_ui: *const c_void,
@@ -125,6 +143,21 @@ pub struct ViseHostApiV1 {
     >,
     pub unsubscribe_event: Option<unsafe extern "C" fn(*mut c_void, ViseHandle) -> i32>,
     pub emit_event: Option<unsafe extern "C" fn(*mut c_void, ViseStrView, ViseStrView, u32) -> i32>,
+    // ABI 1.4
+    pub register_script: *const c_void,
+    pub unregister_script: *const c_void,
+    pub script_wait: *const c_void,
+    pub register_hud: *const c_void,
+    pub unregister_hud: *const c_void,
+    pub register_key: *const c_void,
+    pub unregister_key: *const c_void,
+    // ABI 1.5
+    pub register_pause_entry: Option<
+        unsafe extern "C" fn(*mut c_void, *const VisePauseEntryDescV1, *mut ViseHandle) -> i32,
+    >,
+    pub unregister_pause_entry: Option<unsafe extern "C" fn(*mut c_void, ViseHandle) -> i32>,
+    pub set_pause_page_active: *const c_void,
+    pub return_to_pause_entry: *const c_void,
 }
 
 #[derive(Clone, Default)]
@@ -1629,9 +1662,10 @@ fn overlay_thread() {
                 let _ = GdiFlush();
                 fix_alpha_nonzero_rect(dib_bits, w, h, rx - 12, ry - 12, 25, 25);
 
-                // Subtle cyan/blue peer diamonds for simultaneously scanned NPCs/vehicles/ATMs
+                // Peer diamonds scaled cleanly with UI Scale; vehicles glow purple to distinguish from NPCs
                 if !st.peers.is_empty() {
-                    let pd = 6i32;
+                    let pd = sc_i(8.5).max(5);
+                    let stroke_w = sc_i(1.5).max(1);
                     let mut peer_pts: Vec<(i32, i32)> = Vec::with_capacity(st.peers.len());
                     let max_x = (w - pd - 2).max(pd + 1);
                     let max_y = (h - pd - 2).max(pd + 1);
@@ -1642,11 +1676,11 @@ fn overlay_thread() {
                         let px = ((psx * w as f32) as i32).clamp(pd + 1, max_x);
                         let py = ((psy * h as f32) as i32).clamp(pd + 1, max_y);
                         let peer_col = match kind {
-                            'V' => 0x00FFAA44, // cobalt/blue for vehicles
+                            'V' => 0x00EE66CC, // vivid purple (BGR) for vehicles
                             'A' => 0x00E0F550, // cyan-teal for ATMs
                             _ => 0x00F5D826,   // cyan for peer NPCs
                         };
-                        let pen = CreatePen(PS_SOLID, 1, COLORREF(peer_col));
+                        let pen = CreatePen(PS_SOLID, stroke_w, COLORREF(peer_col));
                         let old_pen = SelectObject(mem_dc, HGDIOBJ(pen.0));
                         let _ = MoveToEx(mem_dc, px, py - pd, None);
                         let _ = LineTo(mem_dc, px + pd, py);
@@ -1659,7 +1693,7 @@ fn overlay_thread() {
                     }
                     let _ = GdiFlush();
                     for (px, py) in peer_pts {
-                        fix_alpha_nonzero_rect(dib_bits, w, h, px - pd - 1, py - pd - 1, pd * 2 + 3, pd * 2 + 3);
+                        fix_alpha_nonzero_rect(dib_bits, w, h, px - pd - stroke_w - 1, py - pd - stroke_w - 1, (pd + stroke_w) * 2 + 3, (pd + stroke_w) * 2 + 3);
                     }
                 }
 
@@ -1772,12 +1806,17 @@ fn overlay_thread() {
                             let mut ny = py0 + (ty as f32 - py0) * f;
                             if i < SEGS {
                                 let env = (f * std::f32::consts::PI).sin();
-                                nx += (t_sec * 36.0 + i as f32 * 5.7).sin() * 2.2 * env;
-                                ny += (t_sec * 29.0 + i as f32 * 4.3).cos() * 2.2 * env;
+                                let turb = 5.8 * ui_sc;
+                                let jit_x = (t_sec * 42.0 + i as f32 * 6.1).sin() * 0.68
+                                          + (t_sec * 73.0 + i as f32 * 11.3).cos() * 0.42;
+                                let jit_y = (t_sec * 37.0 + i as f32 * 5.3).cos() * 0.68
+                                          + (t_sec * 69.0 + i as f32 * 9.7).sin() * 0.42;
+                                nx += jit_x * turb * env;
+                                ny += jit_y * turb * env;
                             }
                             let cur_px = nx as i32;
                             let cur_py = ny as i32;
-                            let phase = (i * 7 + (t_sec * 11.0) as usize) % 9;
+                            let phase = (i * 7 + (t_sec * 13.0) as usize) % 9;
                             if i > 1 && i < SEGS && (phase == 0 || phase == 4) {
                                 // Textured transparency hole in the signal stream
                                 let _ = MoveToEx(mem_dc, cur_px, cur_py, None);
@@ -1785,10 +1824,10 @@ fn overlay_thread() {
                                 let use_dim = phase == 2 || phase == 6;
                                 SelectObject(mem_dc, HGDIOBJ(if use_dim { pen_mid.0 } else { pen_hi.0 }));
                                 let _ = LineTo(mem_dc, cur_px, cur_py);
-                                let min_x = prev_x.min(cur_px) - 2;
-                                let min_y = prev_y.min(cur_py) - 2;
-                                let seg_w = (prev_x.max(cur_px) - min_x) + 3;
-                                let seg_h = (prev_y.max(cur_py) - min_y) + 3;
+                                let min_x = prev_x.min(cur_px) - 3;
+                                let min_y = prev_y.min(cur_py) - 3;
+                                let seg_w = (prev_x.max(cur_px) - min_x) + 5;
+                                let seg_h = (prev_y.max(cur_py) - min_y) + 5;
                                 seg_boxes.push((min_x, min_y, seg_w, seg_h));
                             }
                             prev_x = cur_px;
@@ -1803,9 +1842,10 @@ fn overlay_thread() {
                         }
                     }
 
-                    // Target diamond
-                    let d = sc_i(if st.lt_locked { 11.0 } else { 9.0 }).max(6);
-                    let pen = CreatePen(PS_SOLID, sc_i(2.0).max(1), COLORREF(0x00FFFFFF));
+                    // Active Target diamond (purple for vehicles, bright white for pedestrians)
+                    let d = sc_i(if st.lt_locked { 12.0 } else { 10.0 }).max(6);
+                    let active_diamond_col = if st.fact == "VEHICLE LINK" { 0x00FF77DD } else { 0x00FFFFFF };
+                    let pen = CreatePen(PS_SOLID, sc_i(2.0).max(1), COLORREF(active_diamond_col));
                     let old_pen = SelectObject(mem_dc, HGDIOBJ(pen.0));
                     let _ = MoveToEx(mem_dc, tx, ty - d, None);
                     let _ = LineTo(mem_dc, tx + d, ty);
@@ -2107,10 +2147,78 @@ unsafe extern "C" fn on_dedsec_tether_event(
     DEDSEC_TETHER.store(mode, Ordering::Relaxed);
 }
 
+static VCOS_PAUSE_HANDLE: Mutex<ViseHandle> = Mutex::new(ViseHandle { id: 0, generation: 0 });
+static VCOS_TICK_HANDLE: Mutex<ViseHandle> = Mutex::new(ViseHandle { id: 0, generation: 0 });
+static VCOS_PAUSE_REG: AtomicBool = AtomicBool::new(false);
+static VCOS_POLL_ACCUM: Mutex<f64> = Mutex::new(0.0);
+
+pub(crate) fn emit_vcos_cfg(payload_json: &str) -> bool {
+    const VISE_EVENT_EMIT_DEFERRED: u32 = 1;
+    let ptr = *HOST_PTR.lock().unwrap_or_else(|e| e.into_inner());
+    if ptr == 0 {
+        return false;
+    }
+    unsafe {
+        let host = &*(ptr as *const ViseHostApiV1);
+        if let Some(f) = host.emit_event {
+            return f(
+                host.ctx,
+                ViseStrView { data: c"vcos_cfg".as_ptr(), len: 8 },
+                ViseStrView {
+                    data: payload_json.as_ptr() as *const c_char,
+                    len: payload_json.len(),
+                },
+                VISE_EVENT_EMIT_DEFERRED,
+            ) == VISE_OK;
+        }
+    }
+    false
+}
+
+unsafe extern "C" fn on_select_vcos_pause(_user: *mut c_void, _entry: ViseHandle) -> i32 {
+    if vise_settings::open_vcos_settings() {
+        vise_log_msg("vcos-overlay: opened native GTA VI Settings page");
+        return 1;
+    }
+    0
+}
+
+unsafe extern "C" fn on_vcos_tick(_user: *mut c_void, dt: f64) {
+    if !VCOS_PAUSE_REG.swap(true, Ordering::AcqRel) {
+        let ptr = *HOST_PTR.lock().unwrap_or_else(|e| e.into_inner());
+        if ptr != 0 {
+            let h = &*(ptr as *const ViseHostApiV1);
+            if h.abi_major == 1 && h.abi_minor >= 5 {
+                if let Some(reg_pause) = h.register_pause_entry {
+                    let desc = VisePauseEntryDescV1 {
+                        size: std::mem::size_of::<VisePauseEntryDescV1>() as u32,
+                        flags: 0,
+                        label: ViseStrView::from_static("vcOS Profiler"),
+                        on_select: Some(on_select_vcos_pause),
+                        on_command: None,
+                        user: std::ptr::null_mut(),
+                    };
+                    let mut ph = ViseHandle::default();
+                    if reg_pause(h.ctx, &desc, &mut ph) == VISE_OK && ph.id != 0 {
+                        *VCOS_PAUSE_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = ph;
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(mut acc) = VCOS_POLL_ACCUM.lock() {
+        *acc += dt.max(0.0);
+        if *acc >= 0.1 {
+            *acc = 0.0;
+            vise_settings::tick_poll();
+        }
+    }
+}
+
 /// Registers the HUD listener and starts the overlay worker.
 ///
 /// # Safety
-/// VISE supplies a valid ABI 1.3+ host until shutdown returns, writable
+/// VISE supplies a valid ABI 1.5+ host until shutdown returns, writable
 /// plugin metadata and serialized calls to the plugin lifecycle functions.
 #[no_mangle]
 pub unsafe extern "C" fn vise_plugin_init(
@@ -2120,17 +2228,18 @@ pub unsafe extern "C" fn vise_plugin_init(
     if host.is_null() || info.is_null() {
         return 1;
     }
-    if (*host).size < std::mem::size_of::<ViseHostApiV1>() as u32 || (*host).abi_major != 1 || (*host).abi_minor < 3 {
+    if (*host).abi_major != 1 || (*host).abi_minor < 5 || (*host).size < std::mem::size_of::<ViseHostApiV1>() as u32 {
         return 1;
     }
     let h = &*host;
     let out = &mut *info;
     out.size = std::mem::size_of::<VisePluginInfoV1>() as u32;
     out.abi_major = 1;
-    out.abi_minor = h.abi_minor.min(5);
+    out.abi_minor = h.abi_minor.min(11);
     out.name = ViseStrView::from_static("vcOS Overlay");
     out.version = ViseStrView::from_static(env!("CARGO_PKG_VERSION"));
     out.author = ViseStrView::from_static("vcOS");
+    VCOS_PAUSE_REG.store(false, Ordering::Relaxed);
 
     if RUNNING.load(Ordering::Acquire) || h.subscribe_event.is_none() || h.unsubscribe_event.is_none() {
         return 1;
@@ -2184,6 +2293,12 @@ pub unsafe extern "C" fn vise_plugin_init(
             *SUB_TETHER_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = th_h;
         }
     }
+    if let Some(reg_tick) = h.register_tick {
+        let mut th = ViseHandle::default();
+        if reg_tick(h.ctx, on_vcos_tick, std::ptr::null_mut(), &mut th) == VISE_OK && th.id != 0 {
+            *VCOS_TICK_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = th;
+        }
+    }
     if !RUNNING.swap(true, Ordering::SeqCst) {
         if let Ok(thread) = std::thread::Builder::new().spawn(overlay_thread) {
             *OVERLAY.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread);
@@ -2205,7 +2320,19 @@ pub unsafe extern "C" fn vise_plugin_init(
 /// The host must not start any more callbacks after unsubscription.
 #[no_mangle]
 pub unsafe extern "C" fn vise_plugin_shutdown(host: *const ViseHostApiV1) {
+    vise_settings::shutdown();
     RUNNING.store(false, Ordering::SeqCst);
+    if !host.is_null() {
+        let h = &*host;
+        let ph = std::mem::take(&mut *VCOS_PAUSE_HANDLE.lock().unwrap_or_else(|e| e.into_inner()));
+        if ph.id != 0 {
+            if let Some(f) = h.unregister_pause_entry { f(h.ctx, ph); }
+        }
+        let th = std::mem::take(&mut *VCOS_TICK_HANDLE.lock().unwrap_or_else(|e| e.into_inner()));
+        if th.id != 0 {
+            if let Some(f) = h.unregister_tick { f(h.ctx, th); }
+        }
+    }
     for slot in [&SUB_HANDLE, &SUB_SFX_HANDLE, &SUB_DEDSEC_HANDLE, &SUB_TETHER_HANDLE] {
         let handle = std::mem::take(&mut *slot.lock().unwrap_or_else(|e|e.into_inner()));
         if !host.is_null() && handle.id != 0 {

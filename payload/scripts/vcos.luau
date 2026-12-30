@@ -1,6 +1,9 @@
 --!strict
--- vcOS v4.1 — Watch Dogs Profiler & Hacking OS for GTA VI (VISE v0.9.5 / ABI 1.10)
--- Completely separate from FruitBowl (configurable live via FruitBowl's vcOS Control Panel).
+-- vcOS v4.2 — Watch Dogs Profiler & Hacking OS for GTA VI (VISE v1.2.0+ / ABI 1.11)
+-- - Native GTA VI Pause -> Settings ("vcOS Profiler") via vcos-overlay.asi
+-- - City Blackout Protocol via VISE v1.2.0 TimeCycle API (vise.timecycle)
+-- - Vehicle Durability Exploits via VISE v1.2.0 Durability API (vise.vehicle.durability)
+-- - Conflict-free WAiNK gating via vise.gameui.phone.screen_state()
 --
 -- Features:
 --   - WAiNK activation via MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED (state == 9),
@@ -17,6 +20,7 @@
 
 local ROT_ORDER_ZYX = 2
 local FLEECA_WALLET_BUCKET = 0x96F2DE61
+local WEAPON_COIL_SHOCKER = 0xF591E1D5 -- weaponspec_special_stungun_default
 local NULL_HANDLE = string.rep("\0", 16)
 local MAX_NEARBY_SLOTS = 64
 local MAX_PED_ATTR_CACHE = 256
@@ -36,7 +40,17 @@ local CFG = {
     hack_atm = false,
     scan_filter = 0, -- 0 = All, 1 = Peds Only, 2 = Vehicles Only
     scan_radius = 14.0,
+    ui_scale = 100,
+    blackout_on = false,
+    veh_reinforce = false,
+    veh_weaken_target = false,
+    rc_assist = 2,       -- 1 = Raw Native Inputs, 2 = Hybrid Instant (Zero Lag, Default), 3 = High Torque
+    rc_lock_driver = true,
+    veh_priority = true, -- Prioritize vehicles over occupants inside vehicles
 }
+
+local ok_ui, UI = pcall(require, "ui_kit")
+local ok_mb, MenuBridge = pcall(require, "menu_bridge")
 
 type TargetData = {
     kind: string,
@@ -167,8 +181,14 @@ local STATE = {
     rc_steer = 0.0,
     rc_attached = false,
     rc_prev_speed = 0.0,
+    rc_eject_pending = nil :: { vx: number, vy: number, vz: number, wait_s: number }?,
     rc_exit_block_until = 0.0,
     b_consumed_rc = false,
+    rc_hijacked_driver = "",
+    rc_scream_cd_until = 0.0,
+    rc_log_enabled = false,
+    rc_log_accum = 0.0,
+    rc_started_at = 0.0,
 }
 
 -- Reusable native buffers
@@ -177,6 +197,12 @@ local by = buffer.create(8)
 local out_ped = buffer.create(16)
 local nearby_arr_ptr = buffer.create(8)
 local veh_arr_ptr = buffer.create(8)
+local veh_in_out_buf = buffer.create(8)
+local RC_RAGDOLL_PARAMS = buffer.create(16)
+buffer.writeu32(RC_RAGDOLL_PARAMS, 0, 0xDD91088F) -- joaat("explosion") for instant ragdoll tumble
+buffer.writei32(RC_RAGDOLL_PARAMS, 4, 800)        -- minTime (ms): quick tumble, then get back up naturally
+buffer.writei32(RC_RAGDOLL_PARAMS, 8, 2000)       -- maxTime (ms)
+buffer.writei32(RC_RAGDOLL_PARAMS, 12, 0)         -- scriptMode
 
 local FIRST_M = {
     "Tyler", "Brandon", "Chad", "Kyle", "Marcus", "Darius", "Trevor", "Cody",
@@ -245,10 +271,11 @@ local function mm3_upper(name: string): string
     return ""
 end
 
-local VEH_INPUT_THROTTLE = mm3_upper("throttle")
-local VEH_INPUT_BRAKE = mm3_upper("brake")
-local VEH_INPUT_STEER = mm3_upper("steer")
-local VEH_INPUT_HANDBRAKE = mm3_upper("handbrake")
+-- Verified GTA VI 1.0.2.1 vehicle control input keys (32-bit JOAAT hashes; throttle < 0 = reverse)
+local VEH_INPUT_STEER     = 0x74D5E091
+local VEH_INPUT_THROTTLE  = 0xEA0151DC
+local VEH_INPUT_BRAKE     = 0x0E83633C
+local VEH_INPUT_HANDBRAKE = 0x281E61A5
 
 local RC_DISABLE_CONTROLS: { number } = {
     0x4D8FB4C1, -- move LR
@@ -410,6 +437,50 @@ local function finite(v: any): boolean
     return type(v) == "number" and v == v and v > -1e9 and v < 1e9
 end
 
+local function set_city_blackout(on: boolean)
+    CFG.blackout_on = on
+    if not vise.native.available() then return end
+    if on then
+        if has_native("GRAPHICS::_SET_TIMECYCLE_MODIFIER_BY_HASH") then
+            pcall(vise.native.call, "GRAPHICS::_SET_TIMECYCLE_MODIFIER_BY_HASH", "u32->", 0x4D8B4F4A)
+        end
+        if has_native("GRAPHICS::SET_TIMECYCLE_MODIFIER_STRENGTH") then
+            pcall(vise.native.call, "GRAPHICS::SET_TIMECYCLE_MODIFIER_STRENGTH", "f32->", 0.72)
+        end
+    else
+        if has_native("GRAPHICS::CLEAR_TIMECYCLE_MODIFIER") then
+            pcall(vise.native.call, "GRAPHICS::CLEAR_TIMECYCLE_MODIFIER", "->")
+        end
+    end
+end
+
+local function set_veh_reinforce(on: boolean)
+    CFG.veh_reinforce = on
+    local vd = (vise :: any).vehicle and (vise :: any).vehicle.durability
+    if type(vd) ~= "table" or type(vd.is_available) ~= "function" or not vd.is_available() then
+        return
+    end
+    if on then
+        pcall(vd.add_crumple_rule, { id = "vcos_reinforce", scale = 0.15 })
+    else
+        pcall(vd.remove_crumple_rule, "vcos_reinforce")
+    end
+    if type(vd.set_bulletproof_glass_crash_safe) == "function" then
+        pcall(vd.set_bulletproof_glass_crash_safe, on)
+    end
+    if type(vd.set_bulletproof_windscreen_eject_safe) == "function" then
+        pcall(vd.set_bulletproof_windscreen_eject_safe, on)
+    end
+end
+
+local function maybe_weaken_target_veh(veh: string)
+    if not CFG.veh_weaken_target then return end
+    local vd = (vise :: any).vehicle and (vise :: any).vehicle.durability
+    if type(vd) == "table" and type(vd.set_vehicle_dent_scale) == "function" then
+        pcall(vd.set_vehicle_dent_scale, veh, 3.0)
+    end
+end
+
 local function sync_config_from_storage()
     if type(vise.storage) ~= "table" or type(vise.storage.get) ~= "function" then
         return
@@ -440,13 +511,48 @@ local function sync_config_from_storage()
     CFG.scan_radius = if r >= 6 and r <= 30 then r else 14.0
     local sc = get_num("vcos_ui_scale", 100)
     CFG.ui_scale = if sc >= 70 and sc <= 145 then sc else 100
+    CFG.rc_assist = math.clamp(get_num("vcos_rc_assist", 2), 1, 3)
+    CFG.rc_lock_driver = get_num("vcos_rc_lock_driver", 1) ~= 0
+    CFG.veh_priority = get_num("vcos_veh_priority", 1) ~= 0
     pcall(vise.storage.set, "vcos_live_phone_state", STATE.last_phone_state)
 end
 
--- Live IPC listener from FruitBowl's vcOS panel (bypasses per-script storage isolation).
+-- Live IPC listener from FruitBowl's vcOS panel & vcos-overlay native Pause Settings.
 if type(vise.events) == "table" and type(vise.events.on) == "function" then
-    pcall(vise.events.on, "vcos_cfg", function(payload: any)
-        if type(payload) ~= "table" then return end
+    pcall(vise.events.on, "vcos_cfg", function(raw: any)
+        local payload: { [string]: any } = {}
+        if type(raw) == "table" then
+            payload = raw
+        elseif type(raw) == "string" then
+            local function jnum(k: string): number?
+                local m = string.match(raw, '"' .. k .. '"%s*:%s*([%-]?%d+%.?%d*)')
+                return if m ~= nil then tonumber(m) else nil
+            end
+            local function jbool(k: string): boolean?
+                if string.find(raw, '"' .. k .. '"%s*:%s*true') ~= nil then return true end
+                if string.find(raw, '"' .. k .. '"%s*:%s*false') ~= nil then return false end
+                return nil
+            end
+            payload.filter = jnum("filter")
+            payload.radius = jnum("radius")
+            payload.ui_scale = jnum("ui_scale")
+            payload.enabled = jbool("enabled")
+            payload.line_on = jbool("line_on")
+            payload.blackout = jbool("blackout")
+            payload.veh_reinforce = jbool("veh_reinforce")
+            payload.veh_weaken_target = jbool("veh_weaken_target")
+        else
+            return
+        end
+
+        if type(payload.enabled) == "boolean" then
+            CFG.master_enabled = payload.enabled
+            pcall(vise.storage.set, "vcos_enabled", if payload.enabled then 1 else 0)
+        end
+        if type(payload.line_on) == "boolean" then
+            CFG.line_enabled = payload.line_on
+            pcall(vise.storage.set, "vcos_line_on", if payload.line_on then 1 else 0)
+        end
         if type(payload.filter) == "number" then
             CFG.scan_filter = payload.filter
             if payload.filter == 1 then
@@ -466,9 +572,18 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
             CFG.ui_scale = payload.ui_scale
             pcall(vise.storage.set, "vcos_ui_scale", payload.ui_scale)
         end
+        if type(payload.blackout) == "boolean" then
+            set_city_blackout(payload.blackout)
+        end
+        if type(payload.veh_reinforce) == "boolean" then
+            set_veh_reinforce(payload.veh_reinforce)
+        end
+        if type(payload.veh_weaken_target) == "boolean" then
+            CFG.veh_weaken_target = payload.veh_weaken_target
+        end
         if type(vise.log) == "function" then
-            vise.log(string.format("[vcOS] live cfg updated: filter=%d peds=%s veh=%s rad=%.0fm scale=%d%%",
-                CFG.scan_filter, tostring(CFG.hack_peds), tostring(CFG.hack_veh), CFG.scan_radius, math.floor(CFG.ui_scale or 100)))
+            vise.log(string.format("[vcOS] live cfg updated: filter=%d peds=%s veh=%s rad=%.0fm scale=%d%% blackout=%s",
+                CFG.scan_filter, tostring(CFG.hack_peds), tostring(CFG.hack_veh), CFG.scan_radius, math.floor(CFG.ui_scale or 100), tostring(CFG.blackout_on)))
         end
     end)
     pcall(vise.events.on, "dedsec:target", function(payload: any)
@@ -733,9 +848,16 @@ local function get_cam_ray(me: string, px: number, py: number, pz: number): (num
     return px, py, pz + 0.8, 0, 1, 0
 end
 
-local function update_phone_anchor(_me: string, px: number, py: number, pz: number)
-    -- GET_ENTITY_COORDS is already pelvis/core height in GTA VI; +0.08 keeps line anchored to player core
-    local on, sx, sy = project(px, py, pz + 0.08)
+local function update_phone_anchor(me: string, px: number, py: number, pz: number)
+    -- Anchor tether cleanly at pelvis/groin/phone height (SKEL_Pelvis = 11816, fallback pz - 0.12)
+    local ax, ay, az = px, py, pz - 0.12
+    if has_native("PED::GET_PED_BONE_COORDS") then
+        local okb, bx_c, by_c, bz_c = pcall(vise.native.call, "PED::GET_PED_BONE_COORDS", "h,i32,v3->v3", me, 11816, 0.0, 0.0, 0.0)
+        if okb and finite(bx_c) and finite(by_c) and finite(bz_c) and (bx_c ~= 0.0 or by_c ~= 0.0) then
+            ax, ay, az = bx_c, by_c, bz_c
+        end
+    end
+    local on, sx, sy = project(ax, ay, az)
     if on then
         STATE.phone_sx = sx
         STATE.phone_sy = sy
@@ -817,7 +939,7 @@ local function build_veh_target(cand: string, px: number, py: number, pz: number
     end
     local dx, dy, dz = ex - px, ey - py, ez - pz
     local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-    if dist > math.max(CFG.scan_radius + 6.0, 20.0) or dist < 0.5 then
+    if dist > CFG.scan_radius or dist < 0.5 then
         return nil
     end
     local on_screen, sx, sy = project(ex, ey, ez + 0.25)
@@ -931,8 +1053,8 @@ local function find_target(me: string, px: number, py: number, pz: number)
     update_phone_anchor(me, px, py, pz)
 
     local base_r = if CFG.magnetism == 1 then 0.20 elseif CFG.magnetism == 3 then 0.36 else 0.28
-    local sticky_r = base_r + 0.16
-    local sticky_bonus = if CFG.magnetism == 1 then 0.05 elseif CFG.magnetism == 3 then 0.14 else 0.09
+    local sticky_r = base_r + 0.08
+    local sticky_bonus = if CFG.magnetism == 1 then 0.02 elseif CFG.magnetism == 3 then 0.045 else 0.03
 
     -- Preserve locked target during LT lock, while still scanning nearby peers & diagnostics
     local locked_valid: TargetData? = nil
@@ -1021,8 +1143,9 @@ local function find_target(me: string, px: number, py: number, pz: number)
         if CFG.hack_veh and has_native("PED::GET_VEHICLE_PED_IS_USING") then
             local okv, veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", cand, false)
             note_native_err("PED::GET_VEHICLE_PED_IS_USING", okv, veh)
-            if okv and type(veh) == "string" then
-                process_vehicle(veh, 0.01)
+            if okv and type(veh) == "string" and vise.native.handle_valid(veh) then
+                -- Pure screen-center selection (0.0 bonus) so passengers in buses/cars or the vehicle itself compete fairly
+                process_vehicle(veh, 0.0)
             end
         end
         if CFG.hack_peds then
@@ -1317,16 +1440,28 @@ local function tick_crypto_drain(px: number, py: number, pz: number, dt: number)
     end
 end
 
-local function set_veh_input_float(veh: string, input_hash: string, val: number)
-    if input_hash ~= "" and has_native("VEHICLE::_SET_VEHICLE_CONTROL_INPUT_FLOAT") then
-        pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_CONTROL_INPUT_FLOAT", "h,u64,f32,i32->", veh, input_hash, val, 0)
+local function set_veh_input_float(veh: string, input_hash: number, val: number)
+    if input_hash ~= 0 and has_native("VEHICLE::_SET_VEHICLE_CONTROL_INPUT_FLOAT") then
+        pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_CONTROL_INPUT_FLOAT", "h,u32,f32,i32->", veh, input_hash, val, 0)
     end
 end
 
-local function set_veh_input_enabled(veh: string, input_hash: string, enabled: boolean)
-    if input_hash ~= "" and has_native("VEHICLE::_SET_VEHICLE_CONTROL_INPUT_ENABLED") then
-        pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_CONTROL_INPUT_ENABLED", "h,u64,b->", veh, input_hash, enabled)
+local function set_veh_input_enabled(veh: string, input_hash: number, enabled: boolean)
+    if input_hash ~= 0 and has_native("VEHICLE::_SET_VEHICLE_CONTROL_INPUT_ENABLED") then
+        pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_CONTROL_INPUT_ENABLED", "h,u32,b->", veh, input_hash, enabled)
     end
+end
+
+local function try_read_veh_input(veh: string, input_hash: number): (boolean, number)
+    if input_hash == 0 or not has_native("VEHICLE::_TRY_GET_VEHICLE_CONTROL_INPUT_VALUE") then
+        return false, 0.0
+    end
+    buffer.writef32(veh_in_out_buf, 0, 0.0)
+    local ok, got = pcall(vise.native.call, "VEHICLE::_TRY_GET_VEHICLE_CONTROL_INPUT_VALUE", "h,u32,buf->b", veh, input_hash, veh_in_out_buf)
+    if ok and got == true then
+        return true, buffer.readf32(veh_in_out_buf, 0)
+    end
+    return false, 0.0
 end
 
 local function claim_vehicle_control(veh: string, active: boolean)
@@ -1343,6 +1478,9 @@ local function claim_vehicle_control(veh: string, active: boolean)
         if has_native("VEHICLE::SET_VEHICLE_ENGINE_ON") then
             pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, true, true, false)
         end
+        if has_native("VEHICLE::STOP_BRINGING_VEHICLE_TO_HALT") then
+            pcall(vise.native.call, "VEHICLE::STOP_BRINGING_VEHICLE_TO_HALT", "h->", veh)
+        end
         if has_native("VEHICLE::_FORCE_VEHICLE_STAY_ACTIVE") then
             pcall(vise.native.call, "VEHICLE::_FORCE_VEHICLE_STAY_ACTIVE", "h,b->", veh, true)
         end
@@ -1350,16 +1488,28 @@ local function claim_vehicle_control(veh: string, active: boolean)
             pcall(vise.native.call, "VEHICLE::_SET_IS_SCRIPT_CONTROLLED_VEHICLE", "h,b->", veh, true)
         end
         if has_native("VEHICLE::_SET_VEHICLE_SMOOTH_STEERING") then
-            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_SMOOTH_STEERING", "h,b->", veh, true)
+            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_SMOOTH_STEERING", "h,b->", veh, false)
+        end
+        if has_native("VEHICLE::_SET_VEHICLE_OVERRIDE_CONTROL_INPUTS") then
+            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_OVERRIDE_CONTROL_INPUTS", "h,b->", veh, true)
         end
         if has_native("VEHICLE::_ENABLE_VEHICLE_DIRECT_CONTROL") then
             pcall(vise.native.call, "VEHICLE::_ENABLE_VEHICLE_DIRECT_CONTROL", "h,b->", veh, true)
+        end
+        if has_native("VEHICLE::SET_VEHICLE_HANDBRAKE") then
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_HANDBRAKE", "h,b->", veh, false)
+        end
+        if has_native("VEHICLE::SET_VEHICLE_BRAKE") then
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_BRAKE", "h,f32->", veh, 0.0)
         end
         set_veh_input_enabled(veh, VEH_INPUT_THROTTLE, true)
         set_veh_input_enabled(veh, VEH_INPUT_BRAKE, true)
         set_veh_input_enabled(veh, VEH_INPUT_STEER, true)
         set_veh_input_enabled(veh, VEH_INPUT_HANDBRAKE, true)
     else
+        if has_native("VEHICLE::SET_VEHICLE_UNDRIVEABLE") then
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_UNDRIVEABLE", "h,b->", veh, false)
+        end
         if has_native("VEHICLE::SET_VEHICLE_STEER_BIAS") then
             pcall(vise.native.call, "VEHICLE::SET_VEHICLE_STEER_BIAS", "h,f32->", veh, 0.0)
         end
@@ -1376,10 +1526,14 @@ local function claim_vehicle_control(veh: string, active: boolean)
         set_veh_input_float(veh, VEH_INPUT_BRAKE, 0.0)
         set_veh_input_float(veh, VEH_INPUT_STEER, 0.0)
         set_veh_input_float(veh, VEH_INPUT_HANDBRAKE, 0.0)
-        set_veh_input_enabled(veh, VEH_INPUT_THROTTLE, false)
-        set_veh_input_enabled(veh, VEH_INPUT_BRAKE, false)
-        set_veh_input_enabled(veh, VEH_INPUT_STEER, false)
-        set_veh_input_enabled(veh, VEH_INPUT_HANDBRAKE, false)
+        -- Keep native input channels ENABLED so the player & released NPC drivers can drive normally!
+        set_veh_input_enabled(veh, VEH_INPUT_THROTTLE, true)
+        set_veh_input_enabled(veh, VEH_INPUT_BRAKE, true)
+        set_veh_input_enabled(veh, VEH_INPUT_STEER, true)
+        set_veh_input_enabled(veh, VEH_INPUT_HANDBRAKE, true)
+        if has_native("VEHICLE::_SET_VEHICLE_OVERRIDE_CONTROL_INPUTS") then
+            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_OVERRIDE_CONTROL_INPUTS", "h,b->", veh, false)
+        end
         if has_native("VEHICLE::_ENABLE_VEHICLE_DIRECT_CONTROL") then
             pcall(vise.native.call, "VEHICLE::_ENABLE_VEHICLE_DIRECT_CONTROL", "h,b->", veh, false)
         end
@@ -1403,6 +1557,9 @@ local function apply_vehicle_drive_inputs(
     handbrake: boolean,
     action_id: number?
 )
+    if has_native("VEHICLE::STOP_BRINGING_VEHICLE_TO_HALT") then
+        pcall(vise.native.call, "VEHICLE::STOP_BRINGING_VEHICLE_TO_HALT", "h->", veh)
+    end
     if has_native("VEHICLE::SET_VEHICLE_HANDBRAKE") then
         pcall(vise.native.call, "VEHICLE::SET_VEHICLE_HANDBRAKE", "h,b->", veh, handbrake)
     end
@@ -1413,15 +1570,14 @@ local function apply_vehicle_drive_inputs(
         pcall(vise.native.call, "VEHICLE::SET_VEHICLE_STEER_BIAS", "h,f32->", veh, steer_bias)
     end
 
-    local driver = ""
-    if has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") then
-        local okd, d = pcall(vise.native.call, "VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", veh, -1)
-        if okd and type(d) == "string" and vise.native.handle_valid(d) and entity_exists(d) and not entity_is_dead(d) then
-            driver = d
-        end
-    end
-
     if action_id ~= nil then
+        local driver = ""
+        if has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") then
+            local okd, d = pcall(vise.native.call, "VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", veh, -1)
+            if okd and type(d) == "string" and vise.native.handle_valid(d) and entity_exists(d) and not entity_is_dead(d) then
+                driver = d
+            end
+        end
         if driver ~= "" and has_native("TASK::TASK_VEHICLE_TEMP_ACTION") then
             pcall(vise.native.call, "TASK::TASK_VEHICLE_TEMP_ACTION", "h,h,i32,i32->", driver, veh, action_id, 250)
         elseif driver == "" and has_native("TASK::_TASK_VEHICLE_TEMP_ACTION_FOR_VEHICLE") then
@@ -1602,7 +1758,14 @@ local function tick_shocked_peds()
                         is_ragdoll = true
                     end
                 end
-                if not getting_up and not is_ragdoll then
+                local being_stunned = false
+                if has_native("PED::IS_PED_BEING_STUNNED") then
+                    local okb, resb = pcall(vise.native.call, "PED::IS_PED_BEING_STUNNED", "h->b", h)
+                    if okb and resb == true then
+                        being_stunned = true
+                    end
+                end
+                if not getting_up and not is_ragdoll and not being_stunned then
                     ready = true
                 end
             end
@@ -1630,7 +1793,7 @@ local function eject_vehicle_occupants(veh: string, me: string)
     end
     local ejected = 0
     local _ow, _vf, _vl, _vz, _dfx, _dfy, rx, ry, fok = read_vehicle_frame(veh)
-    local ok_vv, vvx, vvy, _vvz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h->v3", veh)
+    local ok_vv, vvx, vvy, _vvz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, 0)
     local base_vx = if ok_vv and finite(vvx) then vvx else 0.0
     local base_vy = if ok_vv and finite(vvy) then vvy else 0.0
     if has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") then
@@ -1669,15 +1832,117 @@ local function eject_vehicle_occupants(veh: string, me: string)
     toast(if ejected > 0 then string.format("Force-Ejected %d!", ejected) else "All Doors Opened!")
 end
 
+local function hijack_lock_driver(veh: string, drv: string, me: string)
+    if drv == "" or drv == me or not entity_exists(drv) or entity_is_dead(drv) then
+        return
+    end
+    if STATE.rc_hijacked_driver ~= drv then
+        STATE.rc_hijacked_driver = drv
+        STATE.rc_scream_cd_until = STATE.clock + 0.1
+        if has_native("TASK::_CLEAR_VEHICLE_TASKS_IMMEDIATELY") then
+            pcall(vise.native.call, "TASK::_CLEAR_VEHICLE_TASKS_IMMEDIATELY", "h->", veh)
+        end
+        if has_native("TASK::CLEAR_PED_TASKS") then
+            pcall(vise.native.call, "TASK::CLEAR_PED_TASKS", "h,b->", drv, false)
+        end
+        if has_native("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS") then
+            pcall(vise.native.call, "PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", drv, true)
+        end
+        if has_native("PED::SET_DRIVER_ABILITY") then
+            pcall(vise.native.call, "PED::SET_DRIVER_ABILITY", "h,f32->", drv, 0.0)
+        end
+        if has_native("PED::SET_DRIVER_AGGRESSIVENESS") then
+            pcall(vise.native.call, "PED::SET_DRIVER_AGGRESSIVENESS", "h,f32->", drv, 0.0)
+        end
+        if has_native("VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED") then
+            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED", "h,h,b->", veh, drv, true)
+        end
+        if has_native("PED::SET_PED_COMBAT_ATTRIBUTES") then
+            pcall(vise.native.call, "PED::SET_PED_COMBAT_ATTRIBUTES", "h,i32,b->", drv, 2, false) -- disable drive-by combat
+            pcall(vise.native.call, "PED::SET_PED_COMBAT_ATTRIBUTES", "h,i32,b->", drv, 46, false) -- CanFightArmedPedsWhenNotArmed
+        end
+        if has_native("PED::SET_PED_KEEP_TASK") then
+            pcall(vise.native.call, "PED::SET_PED_KEEP_TASK", "h,b->", drv, true)
+        end
+        if has_native("TASK::TASK_COWER") then
+            pcall(vise.native.call, "TASK::TASK_COWER", "h,i32,h,i32->", drv, -1, NULL_HANDLE, 0)
+        end
+        log("veh_link: hijacked driver locked in seat (cowering)")
+    end
+    -- Re-trigger panicked scream periodically while trapped inside the RC car
+    if STATE.clock >= STATE.rc_scream_cd_until then
+        STATE.rc_scream_cd_until = STATE.clock + 3.2
+        if has_native("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE") then
+            pcall(vise.native.call, "AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", "h,str,str,i32->",
+                drv, "GENERIC_FRIGHTENED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED", 0)
+        end
+    end
+end
+
+local function release_hijacked_driver(veh: string)
+    local drv = STATE.rc_hijacked_driver
+    STATE.rc_hijacked_driver = ""
+    STATE.rc_scream_cd_until = 0.0
+    if drv == "" or not entity_exists(drv) or entity_is_dead(drv) then
+        return
+    end
+    if entity_exists(veh) and has_native("VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED") then
+        pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED", "h,h,b->", veh, drv, false)
+    end
+    if has_native("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS") then
+        pcall(vise.native.call, "PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", drv, false)
+    end
+    if has_native("PED::SET_DRIVER_ABILITY") then
+        pcall(vise.native.call, "PED::SET_DRIVER_ABILITY", "h,f32->", drv, 0.8)
+    end
+    if has_native("PED::SET_DRIVER_AGGRESSIVENESS") then
+        pcall(vise.native.call, "PED::SET_DRIVER_AGGRESSIVENESS", "h,f32->", drv, 0.5)
+    end
+    if has_native("PED::SET_PED_KEEP_TASK") then
+        pcall(vise.native.call, "PED::SET_PED_KEEP_TASK", "h,b->", drv, false)
+    end
+    if has_native("TASK::CLEAR_PED_TASKS") then
+        pcall(vise.native.call, "TASK::CLEAR_PED_TASKS", "h,b->", drv, false)
+    end
+    if entity_exists(veh) and has_native("TASK::TASK_VEHICLE_DRIVE_WANDER") then
+        pcall(vise.native.call, "TASK::TASK_VEHICLE_DRIVE_WANDER", "h,h,f32,u32,b->", drv, veh, 18.0, 0x00104083, true)
+    end
+    log("veh_link: released hijacked driver back to normal AI driving")
+end
+
 local function stop_rc_drive(me: string)
-    if STATE.rc_attached and vise.native.handle_valid(me) and has_native("ENTITY::DETACH_ENTITY") then
+    local old_veh = STATE.rc_veh
+    local was_attached = STATE.rc_attached
+    local vvx, vvy, vvz = 0.0, 0.0, 0.0
+    local got_vel = false
+    if was_attached and old_veh ~= "" and entity_exists(old_veh) and has_native("ENTITY::GET_ENTITY_VELOCITY") then
+        local okv, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", old_veh, 0)
+        if okv and finite(x) and finite(y) and finite(z) then
+            vvx, vvy, vvz = x, y, z
+            got_vel = true
+        end
+    end
+    if was_attached and vise.native.handle_valid(me) and has_native("ENTITY::DETACH_ENTITY") then
         pcall(vise.native.call, "ENTITY::DETACH_ENTITY", "h,b,b->", me, true, true)
+        if has_native("ENTITY::SET_ENTITY_COLLISION") then
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_COLLISION", "h,b,b->", me, true, true)
+        end
+        local okp, mx, my, mz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
+        if okp and finite(mx) and finite(my) and finite(mz) and has_native("ENTITY::SET_ENTITY_COORDS_NO_OFFSET") then
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b->", me, mx, my, mz + 0.48, false, false, false)
+        end
+        if got_vel and has_native("ENTITY::SET_ENTITY_VELOCITY") then
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", me, vvx, vvy, math.max(vvz, 0.25) + 0.8)
+        end
     end
     STATE.rc_attached = false
     STATE.rc_prev_speed = 0.0
-    if STATE.rc_veh ~= "" and entity_exists(STATE.rc_veh) then
-        claim_vehicle_control(STATE.rc_veh, false)
+    STATE.rc_eject_pending = nil
+    -- Release script vehicle control FIRST so TASK_VEHICLE_DRIVE_WANDER on the driver isn't cleared
+    if old_veh ~= "" and entity_exists(old_veh) then
+        claim_vehicle_control(old_veh, false)
     end
+    release_hijacked_driver(old_veh)
     STATE.rc_veh = ""
     STATE.rc_speed = 0.0
     STATE.rc_steer = 0.0
@@ -1716,12 +1981,16 @@ local function tick_rc_drive(step: number, me: string)
             pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, ctrl_hash, true)
         end
     end
+    if has_native("PAD::ENABLE_CONTROL_ACTION") then
+        pcall(vise.native.call, "PAD::ENABLE_CONTROL_ACTION", "i32,u32,b->", 0, 0x0F39B3D4, true) -- allow DPAD_DOWN minimap expand
+    end
 
-    -- Read throttle/brake (RT/LT or W/S) and steering (LX or A/D)
+    -- Read throttle/brake (RT/LT or W/S), steering (LX or A/D), and handbrake (RB or SPACE)
     local rt = math.max(pad_axis("RT"), if key_is_down("W") then 1.0 else 0.0)
     local lt = math.max(pad_axis("LT"), if key_is_down("S") then 1.0 else 0.0)
+    local hb = pad_is_down("RB") or key_is_down("SPACE")
     local lx = pad_axis("LX")
-    if math.abs(lx) < 0.12 then
+    if math.abs(lx) < 0.10 then
         if key_is_down("A") then
             lx = -1.0
         elseif key_is_down("D") then
@@ -1731,68 +2000,57 @@ local function tick_rc_drive(step: number, me: string)
         end
     end
 
-    -- Pure native driver's-seat control: pass real throttle, brake, and steering straight to GTA VI's vehicle physics!
-    -- Zero fake SET_ENTITY_VELOCITY / SET_ENTITY_ANGULAR_VELOCITY overrides so every car keeps its exact real accel, top speed & turning.
-    STATE.rc_steer += (lx - STATE.rc_steer) * math.min(1.0, step * 8.5)
-    local steer_bias = -STATE.rc_steer
+    -- Immediate 1:1 steering (zero smoothing/lerp lag!) feeding GTA VI's steering axis (0x74D5E091)
+    STATE.rc_steer = lx
+    local steer_input = math.clamp(-lx, -1.0, 1.0)
 
-    claim_vehicle_control(veh, true)
-
-    local on_wheels, v_fwd, v_lat, vz, dfx, dfy, rx, ry, frame_ok = read_vehicle_frame(veh)
-
-    -- Always drive via GTA VI's native TASK_VEHICLE_TEMP_ACTION / _TASK_VEHICLE_TEMP_ACTION_FOR_VEHICLE
-    -- so unmanned vehicles get real engine revs, wheel rotation, suspension & natural turning!
-    -- Coasting (no RT/LT) passes action_id = nil and brake = 0 so the car rolls naturally!
-    -- Speed-damped steering: crisp at low speed, planted & smooth at high speed (never flips the car!)
-    local hs_steer_damp = 1.0 / (1.0 + math.max(0.0, math.abs(v_fwd) - 8.0) * 0.085)
-    local steer_bias = -STATE.rc_steer * hs_steer_damp
-
-    -- Always drive via GTA VI's native TASK_VEHICLE_TEMP_ACTION / _TASK_VEHICLE_TEMP_ACTION_FOR_VEHICLE
-    -- so unmanned vehicles get real engine revs, wheel rotation, suspension & natural turning!
-    -- Coasting (no RT/LT) passes no brake/throttle so the car rolls naturally!
-    local action_id: number? = nil
-    local brake_val = 0.0
-    if rt > 0.08 then
-        if math.abs(v_fwd) < 14.0 then
-            if lx < -0.45 then
-                action_id = 7
-            elseif lx > 0.45 then
-                action_id = 8
-            elseif lx < -0.14 then
-                action_id = 10
-            elseif lx > 0.14 then
-                action_id = 11
-            else
-                action_id = 9
-            end
-        else
-            -- Gentle steering actions only at high speed so car never snaps or flips
-            if lx < -0.22 then
-                action_id = 10
-            elseif lx > 0.22 then
-                action_id = 11
-            else
-                action_id = 9
-            end
+    -- Keep any seated NPC driver locked & cowering when enabled without re-claiming control handles every tick
+    if CFG.rc_lock_driver and has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") then
+        local okd, d = pcall(vise.native.call, "VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", veh, -1)
+        if okd and type(d) == "string" and vise.native.handle_valid(d) and d ~= me and entity_exists(d) and not entity_is_dead(d) then
+            hijack_lock_driver(veh, d, me)
+        elseif STATE.rc_hijacked_driver ~= "" then
+            STATE.rc_hijacked_driver = ""
         end
-    elseif lt > 0.08 then
-        if v_fwd > 1.2 then
-            action_id = 1 -- Brake while rolling forward
-            brake_val = lt
-        elseif lx < -0.18 then
-            action_id = 13 -- Reverse left
-        elseif lx > 0.18 then
-            action_id = 14 -- Reverse right
-        else
-            action_id = 3 -- Reverse straight
-        end
-    elseif v_fwd > 0.8 and math.abs(lx) > 0.14 then
-        -- Keep steering responsive while coasting (no brake, no throttle!)
-        action_id = if lx < 0 then 10 else 11
     end
 
-    -- Vehicle-surf physics: keep player glued when surfing/riding on RC vehicle; eject + HARD ragdoll on crash/impact!
-    if STATE.rc_attached and vise.native.handle_valid(me) then
+    local on_wheels, v_fwd, _v_lat, _vz, dfx, dfy, _rx, _ry, frame_ok = read_vehicle_frame(veh)
+
+    -- Pure native 1.0.2.1 vehicle control mapping (zero velocity/yaw hacks, zero coasting brake-slam):
+    --   * RT / W  -> positive throttle (0xEA0151DC)
+    --   * LT / S  -> brake (0x0E83633C) while moving forward, negative throttle (0xEA0151DC) to reverse
+    --   * Coast   -> throttle=0, brake=0, handbrake=false + STOP_BRINGING_VEHICLE_TO_HALT so car rolls naturally
+    local throttle_in = 0.0
+    local brake_in = 0.0
+    if rt > 0.05 then
+        throttle_in = rt
+        brake_in = 0.0
+    elseif lt > 0.05 then
+        if v_fwd > 1.0 then
+            throttle_in = 0.0
+            brake_in = lt
+        else
+            throttle_in = -lt
+            brake_in = 0.0
+        end
+    end
+
+    -- Clean crash eject: detach, clear roof collider, trigger instant ragdoll (NO KO!), then launch forward
+    local eject = STATE.rc_eject_pending
+    if eject ~= nil then
+        eject.wait_s += step
+        local in_ragdoll = false
+        if has_native("PED::IS_PED_RAGDOLL") then
+            local okr, rr = pcall(vise.native.call, "PED::IS_PED_RAGDOLL", "h->b", me)
+            in_ragdoll = okr and rr == true
+        end
+        if in_ragdoll or eject.wait_s >= 0.08 then
+            if has_native("ENTITY::SET_ENTITY_VELOCITY") then
+                pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", me, eject.vx, eject.vy, eject.vz)
+            end
+            STATE.rc_eject_pending = nil
+        end
+    elseif STATE.rc_attached and vise.native.handle_valid(me) then
         local cur_spd = 0.0
         if has_native("ENTITY::GET_ENTITY_SPEED") then
             local oks, sp = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
@@ -1807,71 +2065,108 @@ local function tick_rc_drive(step: number, me: string)
                 pcall(vise.native.call, "ENTITY::DETACH_ENTITY", "h,b,b->", me, true, true)
             end
             STATE.rc_attached = false
-            -- Enter ragdoll FIRST, then fling forward with strong impact momentum!
-            if has_native("PED::SET_PED_TO_RAGDOLL") then
-                pcall(vise.native.call, "PED::SET_PED_TO_RAGDOLL", "h,i32,i32,i32,b,b,b->", me, 2600, 2600, 0, false, false, false)
+            -- Lift cleanly forward/up off the vehicle roof so the roof collider cannot trap the player
+            local okp, mx, my, mz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
+            if okp and finite(mx) and finite(my) and finite(mz) and has_native("ENTITY::SET_ENTITY_COORDS_NO_OFFSET") then
+                pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b->", me, mx + dfx * 0.70, my + dfy * 0.70, mz + 0.45, false, false, false)
             end
-            local fling = math.clamp(prev_spd * 1.15, 9.0, 26.0)
-            if has_native("ENTITY::SET_ENTITY_VELOCITY") then
-                pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", me, dfx * fling, dfy * fling, 6.2)
+            if has_native("TASK::CLEAR_PED_TASKS_IMMEDIATELY") then
+                pcall(vise.native.call, "TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", me, false, true)
             end
-            if has_native("ENTITY::APPLY_FORCE_TO_ENTITY") then
-                pcall(vise.native.call, "ENTITY::APPLY_FORCE_TO_ENTITY", "h,i32,v3,v3,i32,b,b,b,b,b->",
-                    me, 1, dfx * fling * 0.65, dfy * fling * 0.65, 5.0, 0.0, 0.0, 0.0, 0, false, true, true, false, true)
+            if has_native("PED::SET_PED_CAN_RAGDOLL") then
+                pcall(vise.native.call, "PED::SET_PED_CAN_RAGDOLL", "h,b->", me, true)
             end
+            if has_native("PED::_REQUEST_RAGDOLL_FOR_PED") then
+                pcall(vise.native.call, "PED::_REQUEST_RAGDOLL_FOR_PED", "h,buf->b", me, RC_RAGDOLL_PARAMS)
+            end
+            local fling = math.clamp(prev_spd * 0.95, 8.5, 20.0)
+            STATE.rc_eject_pending = { vx = dfx * fling, vy = dfy * fling, vz = 2.8, wait_s = 0.0 }
             log(string.format("RC surf crash eject! prev_spd=%.1f drop=%.1f fling=%.1f", prev_spd, speed_drop, fling))
         end
     end
 
-    apply_vehicle_drive_inputs(veh, rt, brake_val, steer_bias, false, action_id)
-
-    -- Light additive throttle, faster reverse, and coasting/reverse steering assist!
-    if frame_ok > 0.5 and on_wheels then
-        if has_native("ENTITY::SET_ENTITY_VELOCITY") then
-            local new_fwd = v_fwd
-            if rt > 0.08 then
-                local max_spd = 46.0
-                if has_native("VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED") then
-                    local okm, ms = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED", "h->f32", veh)
-                    if okm and type(ms) == "number" and ms > 10.0 then
-                        max_spd = math.clamp(ms * 1.1, 28.0, 68.0)
-                    end
-                end
-                if new_fwd < max_spd then
-                    local boost = math.clamp(max_spd / 7.5, 4.2, 8.5)
-                    new_fwd = math.min(max_spd, new_fwd + rt * boost * step)
-                    pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", veh, dfx * new_fwd + rx * v_lat, dfy * new_fwd + ry * v_lat, vz)
-                end
-            elseif lt > 0.08 and v_fwd <= 1.2 then
-                local max_rev = -15.5
-                if new_fwd > max_rev then
-                    new_fwd = math.max(max_rev, new_fwd - lt * 10.5 * step)
-                    pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", veh, dfx * new_fwd + rx * v_lat, dfy * new_fwd + ry * v_lat, vz)
-                end
-            end
-            STATE.rc_speed = new_fwd
-        else
-            STATE.rc_speed = v_fwd
+    -- Apply native vehicle controls + crisp launch assist (eliminates low-end spool delay without changing turning/coast feel)
+    apply_vehicle_drive_inputs(veh, throttle_in, brake_in, steer_input, hb, nil)
+    if CFG.rc_assist >= 2 and on_wheels and frame_ok > 0.5 and has_native("ENTITY::GET_ENTITY_VELOCITY") and has_native("ENTITY::SET_ENTITY_VELOCITY") then
+        local assist_gain = if CFG.rc_assist == 3 then 12.0 else 6.0
+        local max_assist_spd = if CFG.rc_assist == 3 then 24.0 else 12.0
+        local push = 0.0
+        if rt > 0.05 and v_fwd < max_assist_spd then
+            push = rt * assist_gain * step
+        elseif lt > 0.05 and v_fwd <= 1.0 and v_fwd > -10.0 then
+            push = -lt * (assist_gain * 0.85) * step
         end
-
-        -- Allow crisp turning while coasting or reversing (strongly damped at high speed)
-        if (rt <= 0.08 or v_fwd < -0.4) and math.abs(v_fwd) >= 0.6 and math.abs(STATE.rc_steer) > 0.06 and has_native("ENTITY::SET_ENTITY_ANGULAR_VELOCITY") then
-            local wx, wy, wz = 0.0, 0.0, 0.0
-            if has_native("ENTITY::GET_ENTITY_ROTATION_VELOCITY") then
-                local okw, rwx, rwy, rwz = pcall(vise.native.call, "ENTITY::GET_ENTITY_ROTATION_VELOCITY", "h->v3", veh)
-                if okw and finite(rwx) and finite(rwy) and finite(rwz) then
-                    wx, wy, wz = rwx, rwy, rwz
-                end
+        if push ~= 0.0 then
+            local okv, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, 0)
+            if okv and finite(vx) and finite(vy) and finite(vz) then
+                pcall(vise.native.call, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", veh, vx + dfx * push, vy + dfy * push, vz)
             end
-            local hi_damp = 1.0 / (1.0 + math.abs(v_fwd) * 0.055)
-            local steer_rad = -STATE.rc_steer * 0.24 * hi_damp
-            local target_wz = math.clamp((v_fwd / 3.3) * math.tan(steer_rad), -1.05, 1.05)
-            local blended_wz = wz + (target_wz - wz) * math.min(1.0, step * 6.0)
-            pcall(vise.native.call, "ENTITY::SET_ENTITY_ANGULAR_VELOCITY", "h,v3->", veh, wx, wy, blended_wz)
         end
-    else
-        STATE.rc_speed = v_fwd
     end
+    STATE.rc_speed = v_fwd
+
+    -- Telemetry read-back during first 3s of RC or when F11 Drive Logger is toggled ON
+    if STATE.rc_log_enabled or (STATE.clock - STATE.rc_started_at) <= 3.0 then
+        STATE.rc_log_accum += step
+        if STATE.rc_log_accum >= 0.35 then
+            STATE.rc_log_accum = 0.0
+            local ok_st, r_st = try_read_veh_input(veh, VEH_INPUT_STEER)
+            local ok_th, r_th = try_read_veh_input(veh, VEH_INPUT_THROTTLE)
+            local ok_br, r_br = try_read_veh_input(veh, VEH_INPUT_BRAKE)
+            local ok_hb, r_hb = try_read_veh_input(veh, VEH_INPUT_HANDBRAKE)
+            local has_drv = false
+            if has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") then
+                local okd, d = pcall(vise.native.call, "VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", veh, -1)
+                has_drv = okd and type(d) == "string" and vise.native.handle_valid(d) and entity_exists(d)
+            end
+            log(string.format(
+                "rc_telemetry: drv=%s v_fwd=%.2f cmd(th=%.2f br=%.2f st=%.2f hb=%s) read(th=%s:%.2f br=%s:%.2f st=%s:%.2f hb=%s:%.2f)",
+                tostring(has_drv), v_fwd, throttle_in, brake_in, steer_input, tostring(hb),
+                tostring(ok_th), r_th, tostring(ok_br), r_br, tostring(ok_st), r_st, tostring(ok_hb), r_hb
+            ))
+        end
+    end
+end
+
+local function tick_player_drive_logger(step: number, me: string)
+    if key_just_pressed("F11") then
+        STATE.rc_log_enabled = not STATE.rc_log_enabled
+        STATE.rc_log_accum = 0.0
+        toast(if STATE.rc_log_enabled then "vcOS Drive Input Logger: ON (vise.log)" else "vcOS Drive Input Logger: OFF")
+        log("drive_logger toggled: " .. tostring(STATE.rc_log_enabled))
+    end
+    if not STATE.rc_log_enabled or STATE.rc_veh ~= "" then
+        return
+    end
+    if not has_native("PED::IS_PED_IN_ANY_VEHICLE") or not has_native("PED::GET_VEHICLE_PED_IS_USING") then
+        return
+    end
+    local okin, in_veh = pcall(vise.native.call, "PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", me, false, false, false)
+    if not (okin and in_veh == true) then
+        return
+    end
+    STATE.rc_log_accum += step
+    if STATE.rc_log_accum < 0.25 then
+        return
+    end
+    STATE.rc_log_accum = 0.0
+    local okv, pveh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", me, false)
+    if not (okv and type(pveh) == "string" and vise.native.handle_valid(pveh) and entity_exists(pveh)) then
+        return
+    end
+    local spd = 0.0
+    if has_native("ENTITY::GET_ENTITY_SPEED") then
+        local oks, s = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", pveh)
+        if oks and type(s) == "number" then spd = s end
+    end
+    local ok_st, r_st = try_read_veh_input(pveh, VEH_INPUT_STEER)
+    local ok_th, r_th = try_read_veh_input(pveh, VEH_INPUT_THROTTLE)
+    local ok_br, r_br = try_read_veh_input(pveh, VEH_INPUT_BRAKE)
+    local ok_hb, r_hb = try_read_veh_input(pveh, VEH_INPUT_HANDBRAKE)
+    log(string.format(
+        "player_drive: spd=%.2f th=%s:%.2f br=%s:%.2f st=%s:%.2f hb=%s:%.2f",
+        spd, tostring(ok_th), r_th, tostring(ok_br), r_br, tostring(ok_st), r_st, tostring(ok_hb), r_hb
+    ))
 end
 
 local function handle_actions(_step: number, me: string)
@@ -1907,7 +2202,8 @@ local function handle_actions(_step: number, me: string)
                 return
             end
             STATE.shock_cd_until = STATE.clock + 8.0
-            -- Shock Phone: clear stale KO state, scream, 6.0s floor hold + smooth clamber-up recovery
+            -- Shock Phone: fire an unowned Coil Shocker (stun gun) dart into the target ped's torso
+            -- so GTA VI natively plays the electrical stun animation, sparks, sound, and recovery.
             if has_native("PED::_REMOVE_KNOCKED_OUT_STATE") then
                 pcall(vise.native.call, "PED::_REMOVE_KNOCKED_OUT_STATE", "h->", t.handle)
             end
@@ -1931,21 +2227,54 @@ local function handle_actions(_step: number, me: string)
                 local ok, err = pcall(vise.native.call, "AUDIO::PLAY_PAIN", "h,i32,f32,b->", t.handle, 8, 1.0, false)
                 note_native_err("AUDIO::PLAY_PAIN", ok, err)
             end
-            if has_native("TASK::TASK_KNOCKED_OUT") then
-                local ok, err = pcall(vise.native.call, "TASK::TASK_KNOCKED_OUT", "h,f32,b->", t.handle, 6.0, true)
-                note_native_err("TASK::TASK_KNOCKED_OUT", ok, err)
+
+            local stunned_by_dart = false
+            if has_native("MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS") then
+                local fx, fy = 0.0, 1.0
+                if has_native("ENTITY::GET_ENTITY_FORWARD_VECTOR") then
+                    local ok_fv, vx, vy, _vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", t.handle)
+                    if ok_fv and finite(vx) and finite(vy) and (math.abs(vx) + math.abs(vy)) > 0.05 then
+                        fx, fy = vx, vy
+                    end
+                end
+                local start_x = t.x + fx * 0.65
+                local start_y = t.y + fy * 0.65
+                local start_z = t.z + 0.35
+                local target_z = t.z + 0.25
+                local ok_shot, err_shot = pcall(
+                    vise.native.call,
+                    "MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS",
+                    "v3,v3,i32,b,u32,h,b,f32,b->",
+                    start_x, start_y, start_z,
+                    t.x, t.y, target_z,
+                    1,
+                    false,
+                    WEAPON_COIL_SHOCKER,
+                    NULL_HANDLE,
+                    true,
+                    120.0,
+                    false
+                )
+                note_native_err("MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS", ok_shot, err_shot)
+                stunned_by_dart = ok_shot
             end
-            if has_native("TASK::_TASK_KNOCKED_OUT_SET_DURATION") then
-                local ok, err = pcall(vise.native.call, "TASK::_TASK_KNOCKED_OUT_SET_DURATION", "h,f32->", t.handle, 6.0)
-                note_native_err("TASK::_TASK_KNOCKED_OUT_SET_DURATION", ok, err)
+            if not stunned_by_dart then
+                if has_native("TASK::TASK_KNOCKED_OUT") then
+                    local ok, err = pcall(vise.native.call, "TASK::TASK_KNOCKED_OUT", "h,f32,b->", t.handle, 6.0, true)
+                    note_native_err("TASK::TASK_KNOCKED_OUT", ok, err)
+                end
+                if has_native("TASK::_TASK_KNOCKED_OUT_SET_DURATION") then
+                    local ok, err = pcall(vise.native.call, "TASK::_TASK_KNOCKED_OUT_SET_DURATION", "h,f32->", t.handle, 6.0)
+                    note_native_err("TASK::_TASK_KNOCKED_OUT_SET_DURATION", ok, err)
+                end
             end
             table.insert(STATE.shocked_peds, {
                 handle = t.handle,
                 start_t = STATE.clock,
-                wake_at = STATE.clock + 6.0,
-                phase = "down",
+                wake_at = STATE.clock + (if stunned_by_dart then 4.5 else 6.0),
+                phase = if stunned_by_dart then "recovering" else "down",
                 followup_scream = false,
-                recover_at = 0.0,
+                recover_at = STATE.clock,
             })
             play_sfx("shock.mp3")
             local fn = string.match(t.display_name, "^(%S+)") or t.display_name
@@ -2014,7 +2343,6 @@ local function handle_actions(_step: number, me: string)
                 return
             end
             STATE.panic_cd_until = STATE.clock + 10.0
-            -- Panic / Flee: clear scenario/phone task, drop weapon/phone, scream, and sprint away
             if has_native("PED::IS_PED_RUNNING_MOBILE_PHONE_TASK") and has_native("MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED") then
                 local okp, on_phone = pcall(vise.native.call, "PED::IS_PED_RUNNING_MOBILE_PHONE_TASK", "h->b", t.handle)
                 note_native_err("PED::IS_PED_RUNNING_MOBILE_PHONE_TASK", okp, on_phone)
@@ -2038,14 +2366,13 @@ local function handle_actions(_step: number, me: string)
                 local ok, err = pcall(vise.native.call, "PED::SET_PED_KEEP_TASK", "h,b->", t.handle, true)
                 note_native_err("PED::SET_PED_KEEP_TASK", ok, err)
             end
-            if has_native("PED::SET_PED_FLEE_ATTRIBUTES") then
-                pcall(vise.native.call, "PED::SET_PED_FLEE_ATTRIBUTES", "h,i32,b->", t.handle, 0, true)
-                pcall(vise.native.call, "PED::SET_PED_FLEE_ATTRIBUTES", "h,i32,b->", t.handle, 2, true)
-                pcall(vise.native.call, "PED::SET_PED_FLEE_ATTRIBUTES", "h,i32,b->", t.handle, 512, true)
+            if has_native("PED::SET_PED_ALERTNESS") then
+                pcall(vise.native.call, "PED::SET_PED_ALERTNESS", "h,i32->", t.handle, 3)
             end
-            -- Pick the nearest OTHER ped as the fear/threat source; keep weapons so armed peds can react wildly!
+
+            -- Pick the nearest OTHER living ped as threat/combat target
             local fear_src: string = me
-            local best_fd = 14.0
+            local best_fd = 20.0
             for _, cand in ipairs(STATE.nearby_ped_handles) do
                 if cand ~= t.handle and cand ~= me and entity_exists(cand) and not entity_is_dead(cand) then
                     local okc, fx, fy, fz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", cand, true)
@@ -2058,43 +2385,62 @@ local function handle_actions(_step: number, me: string)
                     end
                 end
             end
-            if has_native("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE") then
-                local ok, err = pcall(
-                    vise.native.call,
-                    "AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE",
-                    "h,str,str,i32->",
-                    t.handle,
-                    "GENERIC_FRIGHTENED_HIGH",
-                    "SPEECH_PARAMS_FORCE_SHOUTED",
-                    0
-                )
-                note_native_err("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", ok, err)
+
+            local ped_is_armed = false
+            if has_native("WEAPON::IS_PED_ARMED") then
+                local oka, res_a = pcall(vise.native.call, "WEAPON::IS_PED_ARMED", "h,i32->b", t.handle, 4)
+                ped_is_armed = oka and res_a == true
             end
-            if has_native("AUDIO::PLAY_PAIN") then
-                local ok, err = pcall(vise.native.call, "AUDIO::PLAY_PAIN", "h,i32,f32,b->", t.handle, 8, 1.0, false)
-                note_native_err("AUDIO::PLAY_PAIN", ok, err)
+
+            if ped_is_armed and fear_src ~= me and has_native("TASK::TASK_COMBAT_PED") then
+                -- Armed ped snaps and opens fire at the closest nearby NPC
+                pcall(vise.native.call, "TASK::TASK_COMBAT_PED", "h,h,i32,i32,i32,i32->", t.handle, fear_src, 0, 16, 15000, 0)
+                if has_native("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE") then
+                    pcall(vise.native.call, "AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", "h,str,str,i32->", t.handle, "GENERIC_INSULT_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED", 0)
+                end
+                play_sfx("rage.mp3")
+                log(string.format("hack: panic_combat ped=%s armed=true", t.display_name))
+                toast("Panic: Armed Rampage!")
+            else
+                -- Fire a 0-damage warning bullet right beside the ped so they hear the near-miss and bolt
+                if has_native("MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS") then
+                    local ok_sh, err_sh = pcall(
+                        vise.native.call,
+                        "MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS",
+                        "v3,v3,i32,b,u32,h,b,f32,b->",
+                        t.x + 1.15, t.y - 0.90, t.z + 0.45,
+                        t.x + 1.15, t.y + 0.90, t.z + 0.45,
+                        0,
+                        false,
+                        0x1B06D571, -- WEAPON_PISTOL (0 damage near-miss crack)
+                        NULL_HANDLE,
+                        true,
+                        220.0,
+                        false
+                    )
+                    note_native_err("MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS", ok_sh, err_sh)
+                end
+                if has_native("PED::SET_PED_FLEE_ATTRIBUTES") then
+                    pcall(vise.native.call, "PED::SET_PED_FLEE_ATTRIBUTES", "h,i32,b->", t.handle, 0, true)
+                    pcall(vise.native.call, "PED::SET_PED_FLEE_ATTRIBUTES", "h,i32,b->", t.handle, 2, true)
+                    pcall(vise.native.call, "PED::SET_PED_FLEE_ATTRIBUTES", "h,i32,b->", t.handle, 512, true)
+                end
+                if has_native("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE") then
+                    pcall(vise.native.call, "AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", "h,str,str,i32->", t.handle, "GENERIC_FRIGHTENED_HIGH", "SPEECH_PARAMS_FORCE_SHOUTED", 0)
+                end
+                if has_native("TASK::TASK_FLEE_PED") then
+                    pcall(vise.native.call, "TASK::TASK_FLEE_PED", "h,h,i32,u64->", t.handle, fear_src, 0, "0x0000000000000000")
+                end
+                if has_native("PED::SET_PED_MAX_MOVE_BLEND_RATIO") then
+                    pcall(vise.native.call, "PED::SET_PED_MAX_MOVE_BLEND_RATIO", "h,f32->", t.handle, 3.0)
+                end
+                if has_native("TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO") then
+                    pcall(vise.native.call, "TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO", "h,f32->", t.handle, 3.0)
+                end
+                play_sfx("rage.mp3")
+                log(string.format("hack: panic_flee ped=%s near_miss=0dmg", t.display_name))
+                toast("Panic / Flee!")
             end
-            -- Instant panic sprint away (with high alert & movement speed)
-            if has_native("PED::SET_PED_ALERTNESS") then
-                pcall(vise.native.call, "PED::SET_PED_ALERTNESS", "h,i32->", t.handle, 3)
-            end
-            if has_native("TASK::TASK_SMART_FLEE_PED") then
-                pcall(vise.native.call, "TASK::TASK_SMART_FLEE_PED", "h,h,f32,i32,b,b->", t.handle, fear_src, 120.0, -1, false, false)
-            elseif has_native("TASK::TASK_FLEE_PED") then
-                local ok, err = pcall(vise.native.call, "TASK::TASK_FLEE_PED", "h,h,i32,u64->", t.handle, fear_src, 0, "0x0000000000000000")
-                note_native_err("TASK::TASK_FLEE_PED", ok, err)
-            end
-            if has_native("PED::SET_PED_MAX_MOVE_BLEND_RATIO") then
-                local ok, err = pcall(vise.native.call, "PED::SET_PED_MAX_MOVE_BLEND_RATIO", "h,f32->", t.handle, 3.0)
-                note_native_err("PED::SET_PED_MAX_MOVE_BLEND_RATIO", ok, err)
-            end
-            if has_native("TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO") then
-                local ok, err = pcall(vise.native.call, "TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO", "h,f32->", t.handle, 3.0)
-                note_native_err("TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO", ok, err)
-            end
-            play_sfx("rage.mp3")
-            log(string.format("hack: panic_flee ped=%s", t.display_name))
-            toast("Panic / Flee!")
         end
     elseif t.kind == "vehicle" then
         if pad_just_pressed("A") or key_just_pressed("ENTER") then
@@ -2103,7 +2449,19 @@ local function handle_actions(_step: number, me: string)
             STATE.rc_steer = 0.0
             STATE.rc_attached = false
             STATE.rc_prev_speed = 0.0
+            STATE.rc_started_at = STATE.clock
+            STATE.rc_log_accum = 0.0
+            if has_native("TASK::_CLEAR_VEHICLE_TASKS_IMMEDIATELY") then
+                pcall(vise.native.call, "TASK::_CLEAR_VEHICLE_TASKS_IMMEDIATELY", "h->", t.handle)
+            end
+            if CFG.rc_lock_driver and has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") then
+                local okd, d = pcall(vise.native.call, "VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", t.handle, -1)
+                if okd and type(d) == "string" and vise.native.handle_valid(d) and d ~= me and entity_exists(d) and not entity_is_dead(d) then
+                    hijack_lock_driver(t.handle, d, me)
+                end
+            end
             claim_vehicle_control(t.handle, true)
+            apply_vehicle_drive_inputs(t.handle, 0.0, 0.0, 0.0, false, nil)
             -- If player is standing/crouched ON or touching the vehicle (e.g. pickup bed or roof), attach for smooth RC surfing!
             if has_native("ENTITY::ATTACH_ENTITY_TO_ENTITY") and has_native("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS") then
                 local okp, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
@@ -2128,8 +2486,8 @@ local function handle_actions(_step: number, me: string)
                                     rel_hdg = ph - vh
                                 end
                             end
-                            local oka = pcall(vise.native.call, "ENTITY::ATTACH_ENTITY_TO_ENTITY", "h,h,i32,v3,v3,b,b,b,b,i32,b->",
-                                me, t.handle, 0, ox, oy, oz, 0.0, 0.0, rel_hdg, false, true, true, true, 2, true)
+                            local oka = pcall(vise.native.call, "ENTITY::ATTACH_ENTITY_TO_ENTITY", "h,h,i32,v3,v3,b,b,b,b,i32->",
+                                me, t.handle, 0, ox, oy, oz, 0.0, 0.0, rel_hdg, false, true, true, true, 2)
                             if oka then
                                 STATE.rc_attached = true
                                 log(string.format("RC surf attached (touch=%s top=%s hdg=%.1f) at (%.2f, %.2f, %.2f)", tostring(touching), tostring(on_top), rel_hdg, ox, oy, oz))
@@ -2151,7 +2509,18 @@ local function handle_actions(_step: number, me: string)
             end
         elseif pad_just_pressed("Y") or key_just_pressed("Q") then
             -- Smooth natural acceleration & fishtail spin-out using real steering & velocity
+            if has_native("TASK::_CLEAR_VEHICLE_TASKS_IMMEDIATELY") then
+                pcall(vise.native.call, "TASK::_CLEAR_VEHICLE_TASKS_IMMEDIATELY", "h->", t.handle)
+            end
+            if CFG.rc_lock_driver and has_native("VEHICLE::GET_PED_IN_VEHICLE_SEAT") then
+                local okd, d = pcall(vise.native.call, "VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", t.handle, -1)
+                if okd and type(d) == "string" and vise.native.handle_valid(d) and d ~= me and entity_exists(d) and not entity_is_dead(d) then
+                    hijack_lock_driver(t.handle, d, me)
+                end
+            end
             claim_vehicle_control(t.handle, true)
+            apply_vehicle_drive_inputs(t.handle, 0.0, 0.0, 0.0, false, nil)
+            maybe_weaken_target_veh(t.handle)
             if has_native("VEHICLE::SET_VEHICLE_HANDBRAKE") then
                 pcall(vise.native.call, "VEHICLE::SET_VEHICLE_HANDBRAKE", "h,b->", t.handle, false)
             end
@@ -2365,6 +2734,12 @@ end
 
 vise.on_tick(function(dt: number)
     local step = if type(dt) == "number" and dt > 0 then dt else (1.0 / 60.0)
+    if ok_ui and type(UI) == "table" and type(UI.tick) == "function" then
+        UI.tick(step)
+    end
+    if STATE.mb_bridge ~= nil then
+        pcall(function() STATE.mb_bridge:poll() end)
+    end
     STATE.clock += step
     STATE.cfg_accum += step
     STATE.diag_accum += step
@@ -2419,11 +2794,8 @@ vise.on_tick(function(dt: number)
     local ok_pos, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
     note_native_err("ENTITY::GET_ENTITY_COORDS", ok_pos, px)
     local is_paused = false
-    if has_native("HUD::IS_PAUSE_MENU_ACTIVE") then
-        local ok_pm, pm = pcall(vise.native.call, "HUD::IS_PAUSE_MENU_ACTIVE", "->b")
-        if ok_pm and pm == true then is_paused = true end
-    elseif has_native("UI::IS_PAUSE_MENU_ACTIVE") then
-        local ok_pm, pm = pcall(vise.native.call, "UI::IS_PAUSE_MENU_ACTIVE", "->b")
+    if has_native("MISC::_GET_PAUSE_STATE_FLAGS") then
+        local ok_pm, pm = pcall(vise.native.call, "MISC::_GET_PAUSE_STATE_FLAGS", "->b")
         if ok_pm and pm == true then is_paused = true end
     end
     local in_world = (not is_paused) and ok_pos and finite(px) and finite(py) and (px * px + py * py) > 1.0
@@ -2461,7 +2833,24 @@ vise.on_tick(function(dt: number)
         end
     end
 
-    if pad_is_down("DPAD_UP") then
+    if key_just_pressed("L") and (STATE.waink_latched or STATE.waink_hook_active) then
+        set_city_blackout(not CFG.blackout_on)
+        play_sfx("generic.mp3")
+        toast(if CFG.blackout_on then "CITY BLACKOUT: GRID OFFLINE" else "CITY GRID RESTORED")
+    end
+
+    local phone_busy = false
+    pcall(function()
+        local gp = (vise :: any).gameui and (vise :: any).gameui.phone
+        if type(gp) == "table" and type(gp.screen_state) == "function" then
+            local st = gp.screen_state()
+            if type(st) == "table" and st.native_overlay_busy == true then
+                phone_busy = true
+            end
+        end
+    end)
+
+    if not phone_busy and pad_is_down("DPAD_UP") then
         STATE.dpad_hold += step
         -- Match GTA VI's native WAiNK hold duration (~0.35s) so vcOS activates right with WAiNK
         if STATE.dpad_hold >= 0.35 and not STATE.dpad_triggered then
@@ -2574,6 +2963,7 @@ vise.on_tick(function(dt: number)
     end
 
     tick_rc_drive(step, me)
+    tick_player_drive_logger(step, me)
     tick_spinout(step)
 
     local ok_pos, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
@@ -2647,6 +3037,14 @@ end
 
 if type(vise.on_unload) == "function" then
     pcall(vise.on_unload, function(reason: string)
+        pcall(function()
+            local tc = (vise :: any).timecycle
+            if type(tc) == "table" and type(tc.clear) == "function" then tc.clear() end
+            local vd = (vise :: any).vehicle and (vise :: any).vehicle.durability
+            if type(vd) == "table" and type(vd.remove_crumple_rule) == "function" then
+                vd.remove_crumple_rule("vcos_reinforce")
+            end
+        end)
         if reason ~= "shutdown" and vise and vise.native and vise.native.available and vise.native.available() then
             if STATE.rc_veh ~= "" then
                 local ok_me, me = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
@@ -2661,4 +3059,35 @@ if type(vise.on_unload) == "function" then
 end
 
 sync_config_from_storage()
-log("v4.1 loaded (GET_PED_NEARBY_PEDS, GET_PED_NEARBY_VEHICLES, 64-bit ATM/mannequin hashes, multi-peer HUD)")
+
+-- Settings live exclusively in Pause -> VISE PLUGINS -> vcOS Profiler (vcos-overlay.asi).
+-- Keep MenuBridge registered for legacy VISE script-menu compatibility only if present.
+if ok_mb and type(MenuBridge) == "table" and type(MenuBridge.new) == "function" then
+    local ok_n, br = pcall(MenuBridge.new)
+    if ok_n and br ~= nil then
+        STATE.mb_bridge = br
+        local vp = br:add_menu("vcos_profiler", "vcOS Profiler", "Watch Dogs Profiler, RC Vehicle Link & Blackout")
+        vp:add_toggle("vcos_on", "Enable vcOS Profiler", "Master toggle for vcOS Profiler & WAiNK scanning", CFG.master_enabled, function(v: boolean)
+            CFG.master_enabled = v
+            pcall(vise.storage.set, "vcos_enabled", if v then 1 else 0)
+        end)
+        vp:add_toggle("vcos_veh_prio", "Vehicle Target Priority", "Prefer vehicles over seated passengers when targeting", CFG.veh_priority, function(v: boolean)
+            CFG.veh_priority = v
+            pcall(vise.storage.set, "vcos_veh_priority", if v then 1 else 0)
+        end)
+        vp:add_toggle("vcos_lock_drv", "Lock NPC Driver in Seat", "Keep NPC drivers cowering in seat -1 during RC Drive", CFG.rc_lock_driver, function(v: boolean)
+            CFG.rc_lock_driver = v
+            pcall(vise.storage.set, "vcos_rc_lock_driver", if v then 1 else 0)
+        end)
+        vp:add_toggle("vcos_blackout", "City Blackout Protocol", "Toggle city-wide power grid blackout", CFG.blackout_on, function(v: boolean)
+            set_city_blackout(v)
+        end)
+        vp:add_toggle("vcos_reinf", "Reinforce Driven Vehicle", "Strengthen vehicle durability while driving", CFG.veh_reinforce, function(v: boolean)
+            CFG.veh_reinforce = v
+            sync_veh_reinforce()
+        end)
+        br:sync(true)
+    end
+end
+
+log("v4.2 loaded (Zero-lag RC drive, roof-safe surf detach, VISE PLUGINS settings)")

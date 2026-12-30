@@ -1,8 +1,8 @@
 ﻿<#
 .SYNOPSIS
-  1-Click Multi-Runner Installer for vcOS v1.0.2 (Vodka, PengVIn, VIctory-Bogdy, larp-more-better).
+  1-Click Multi-Runner Installer for vcOS v1.1.0 (Vodka, PengVIn, VIctory-Bogdy, larp-more-better).
 .DESCRIPTION
-  Auto-detects installed VISE v0.9.8+ runners and lets you select one, multiple (e.g. 1,2,3),
+  Auto-detects installed VISE v1.2.0+ (ABI 1.11) runners and lets you select one, multiple (e.g. 1,2,3),
   All detected (A), or add a custom runner folder (C):
   - Runtime plugin:  <RunnerDir>\plugins\vcos-overlay.asi
   - Runtime script:  <RunnerDir>\scripts\vcos.luau
@@ -24,6 +24,7 @@ function Discover-Runners {
         if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path $Path)) { return }
         $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
         if (Test-Path (Join-Path $full "target\release")) { $full = Join-Path $full "target\release" }
+        if (Test-Path (Join-Path $full "bin\vise_core.dll")) { $full = Join-Path $full "bin" }
         if (-not $seen.Add($full)) { return }
         $hasVise = (Test-Path (Join-Path $full "plugins\vise-luau.asi")) -or (Test-Path (Join-Path $full "vise_core.dll"))
         $script:vcosRunners += [PSCustomObject]@{ Label = $Label; Path = $full; HasVise = $hasVise }
@@ -71,19 +72,21 @@ if ($TargetDirs -and $TargetDirs.Count -gt 0) {
         if (Test-Path $d) {
             $p = (Resolve-Path $d).Path
             if (Test-Path (Join-Path $p "target\release")) { $p = Join-Path $p "target\release" }
+            if (Test-Path (Join-Path $p "bin\vise_core.dll")) { $p = Join-Path $p "bin" }
             $targets += [PSCustomObject]@{ Label = (Split-Path -Leaf $p); Path = $p; HasVise = (Test-Path (Join-Path $p "plugins\vise-luau.asi")) }
         }
     }
 } elseif (-not [string]::IsNullOrWhiteSpace($VodkaDir) -and (Test-Path $VodkaDir)) {
     $p = (Resolve-Path $VodkaDir).Path
     if (Test-Path (Join-Path $p "target\release")) { $p = Join-Path $p "target\release" }
+    if (Test-Path (Join-Path $p "bin\vise_core.dll")) { $p = Join-Path $p "bin" }
     $targets += [PSCustomObject]@{ Label = (Split-Path -Leaf $p); Path = $p; HasVise = (Test-Path (Join-Path $p "plugins\vise-luau.asi")) }
 } else {
     $parentMods = Split-Path -Parent $PSScriptRoot
     $maybeRelease = Split-Path -Parent $parentMods
     Write-Host ""
     Write-Host "==================================================================" -ForegroundColor Cyan
-    Write-Host "  vcOS v1.0.2 - Multi-Runner Installer" -ForegroundColor Cyan
+    Write-Host "  vcOS v1.1.0 - Multi-Runner Installer" -ForegroundColor Cyan
     Write-Host "  (Vodka / PengVIn / VIctory-Bogdy / larp-more-better)" -ForegroundColor DarkCyan
     Write-Host "==================================================================" -ForegroundColor Cyan
     Write-Host ""
@@ -148,14 +151,20 @@ foreach ($t in $targets) {
 
     Write-Host ""
     Write-Host "--- Installing vcOS into: $($t.Label) ($dir) ---" -ForegroundColor Cyan
-    if (-not (Test-Path (Join-Path $pluginsDir "vise-luau.asi"))) {
-        Write-Host "  [!] VISE not detected — install VISE v0.9.8+ from https://github.com/letilav0/VISE/releases" -ForegroundColor Yellow
+    $hasGameUi = Test-Path (Join-Path $scriptsDir "lib\game_ui.luau")
+    if (-not (Test-Path (Join-Path $pluginsDir "vise-luau.asi")) -or -not $hasGameUi) {
+        Write-Host "  [!] VISE v1.2.0+ (ABI 1.11 + scripts\lib\game_ui.luau) not detected — install from https://github.com/letilav0/VISE/releases" -ForegroundColor Yellow
     } else {
-        Write-Host "  VISE Runtime: [DETECTED]" -ForegroundColor Green
+        Write-Host "  VISE v1.2.0+ Runtime: [DETECTED]" -ForegroundColor Green
     }
 
     New-Item -ItemType Directory -Force -Path $pluginsDir, $scriptsDir, (Join-Path $modDir "data"), (Join-Path $modDir "sfx") | Out-Null
-    Copy-Item -Force $reqAsi (Join-Path $pluginsDir "vcos-overlay.asi")
+    $dstAsi = Join-Path $pluginsDir "vcos-overlay.asi"
+    try {
+        Copy-Item -Force $reqAsi $dstAsi
+    } catch {
+        throw "Could not update '$dstAsi' (file in use). Close GTA VI / the runner and re-run install-vcos.ps1."
+    }
     Copy-Item -Force $reqLua (Join-Path $scriptsDir "vcos.luau")
     Copy-Item -Force (Join-Path $payload "scripts\vcos_data\*") (Join-Path $modDir "data\")
     Copy-Item -Force (Join-Path $payload "scripts\vcos_sfx\*") (Join-Path $modDir "sfx\")

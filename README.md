@@ -2,11 +2,31 @@
   <img src="branding/vcos_wordmark.jpg" alt="vcOS Logo" width="100%" />
 </p>
 
-# vcOS v1.0.3 — Watch Dogs Ped &amp; Vehicle Hacking for GTA VI
+# vcOS v1.1.0 — Watch Dogs Ped &amp; Vehicle Hacking for GTA VI
 
-Inspired by the phone hacking and citizen profiling systems of **Watch Dogs**, **vcOS** turns **GTA VI**'s native **WAiNK** mode into a live street-level profiler and hacking toolkit. **Requires VISE v1.0.1.**
+Inspired by the phone hacking and citizen profiling systems of **Watch Dogs**, **vcOS** turns **GTA VI**'s native **WAiNK** mode into a live street-level profiler and hacking toolkit. **Requires VISE v1.2.0+ (ABI 1.11).**
 
 Hold **DPAD Up** to bring up your scanner — nearby peds and vehicles light up with Watch Dogs-style diamonds, animated signal lines, live profile cards, custom SFX, and instant one-button hacks.
+
+---
+
+## What's New in v1.1.0
+
+- **Screen-Center Cursor Targeting &amp; Vehicle Magnetism:** Profiles whichever ped or vehicle sits closest to your WAiNK reticle — so you can cleanly lock onto drivers, bus passengers, or nearby cars.
+- **Zero-Lag Native RC Drive &amp; Improved Vehicle Surf:** Instant steering and acceleration when hijacking driven or parked cars (temporarily freezes NPC driver input during RC and cleanly restores NPC driving on disconnect), plus fixed surf detach (no falling through vehicles) and free D-Pad Down minimap access.
+- **Purple Scaled Vehicle Link Diamonds &amp; Pelvis Signal Tether:** Vehicle locks render in distinct purple with UI-scale support, paired with the crisp jagged telemetry line anchored to character center-of-mass.
+- **Real Shock Phone &amp; Panic Physics:** **`Shock Phone`** fires authentic stun-gun reactions; **`Panic / Flee`** fires a 0-damage near-miss shot beside unarmed NPCs (or sparks armed peds).
+- **Native `Pause → VISE PLUGINS → vcOS Profiler`:** Direct native Pause settings page for WAiNK HUD, Filter, Scan Radius, UI Scale, City Blackout Protocol, and Vehicle Durability Hacks.
+
+### Fresh v1.1.0 Action Clips
+
+| Center-Reticle Ped Profiler | Zero-Lag RC Drive &amp; Car Surfing |
+| :---: | :---: |
+| ![Ped Profiler v1.1.0](docs/media/vcos-ped-profiler-v11.gif) | ![RC Vehicle & Car Surfing v1.1.0](docs/media/vcos-rc-surfing-v11.gif) |
+
+| Stun-Bullet Shock Phone | Purple Vehicle Link &amp; Spin Out |
+| :---: | :---: |
+| ![Shock Phone v1.1.0](docs/media/vcos-shock-ped-v11.gif) | ![Vehicle Spin Out v1.1.0](docs/media/vcos-vehicle-spinout-v11.gif) |
 
 ---
 
@@ -50,7 +70,8 @@ Hold **DPAD Up** to bring up your scanner — nearby peds and vehicles light up 
 - **Randomised Citizen Profiles:** Thousands of names, occupations, ages, outrageous/GTA-flavoured updates, and crisp cartoon emotion icons (peds only — never on vehicles).
 - **`A` / `Enter` — Shock Phone:** 6s non-lethal stun, scream audio, and clamber-up recovery (8s cooldown).
 - **`X` / `E` — Skim Cash / Crypto Drain:** Instant wallet cash skim (`<=10m`) or 6s proximity **Crypto Drain** (`<=6.5m`, `$600–$2,499`) with a circular AOE ring that **pauses** when you step outside (`>12.5m` cancels). Per-ped 60s cooldown; never triggers out of range.
-- **`Y` / `Q` — Panic / Flee:** Sends the target sprinting away in panic (10s cooldown).
+- **`Y` / `Q` — Panic / Flee &amp; Armed Rampage:** Fires a **0-damage near-miss bullet** beside unarmed targets so they hear the shot, scream, and sprint away — or triggers armed NPCs (`WEAPON::IS_PED_ARMED`) into opening fire on the nearest pedestrian (10s cooldown).
+- **Native Pause → Settings (`vcOS Profiler`):** Live toggle for **WAiNK HUD**, **Target Line**, **Filter** (`All / Peds / Vehicles`), **Scan Radius**, **UI Scale**, **City Blackout Protocol** (zero-overhead native TimeCycle modifier), and **Vehicle Durability Hacks**.
 
 ### Vehicle Link &amp; Hacks
 - **`A` / `Enter` — RC Drive:** Drive any targeted vehicle with native GTA VI physics, real top speeds, speed-damped high-speed steering, coasting/reverse turning, and zero coast-braking. Stand on top while RC'ing to **vehicle surf** (preserves facing angle; real crashes ragdoll/eject you).
@@ -80,9 +101,9 @@ Hold **DPAD Up** to bring up your scanner — nearby peds and vehicles light up 
 
 ## First-Time Setup (Per Runner)
 
-> **Requirement for all runners:** Install **VISE v1.0.1** first (`vise-luau.asi` + `scripts/lib/vise_helpers.luau`).
+> **Requirement for all runners:** Install **VISE v1.2.0+ (ABI 1.11)** first (`vise-luau.asi`, `scripts/lib/game_ui.luau`, `scripts/lib/vise_helpers.luau`).
 
-Download **`vcOS-v1.0.3.zip`** from [Releases](https://github.com/lethaltoast/vcOS/releases) and extract into your runner's `mods\vcOS\` folder:
+Download **`vcOS-v1.1.0.zip`** from [Releases](https://github.com/lethaltoast/vcOS/releases) and extract into your runner's `mods\vcOS\` folder:
 
 - **Vodka (Americas Launcher):** `%LOCALAPPDATA%\AmericasLauncher\sources\vodka\target\release\mods\vcOS\`
 - **larp-more-better (LMB):** `%LOCALAPPDATA%\larp-more-better\bin\mods\vcOS\`

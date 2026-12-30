@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "lethaltoast.vcos",
   "name": "vcOS",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "author": "lethaltoast",
-  "description": "Watch Dogs Profiler & Hacking OS for GTA VI 1.0.2.1 (Vodka, PengVIn, VIctory-Bogdy, larp-more-better; VISE v0.9.8+) with multi-select runner installer, live ped profiles, covert hacks, RC driving, and 10s Skim/Panic cooldowns.",
+  "description": "Watch Dogs Profiler & Hacking OS for GTA VI 1.0.2.1 (VISE v1.2.0+ / ABI 1.11): Screen-center profiler targeting, jagged pelvis tether & purple Vehicle Link diamonds, zero-lag RC Drive with NPC driver hijack/resume, 0-damage Shock Phone & Panic gunshot physics, Native Pause -> VISE PLUGINS ('vcOS Profiler'), City Blackout TimeCycle Protocol & Vehicle Durability Hacks.",
   "game": "gtavi",
   "gameVersion": "1.0.2.1",
   "category": "Gameplay & UI",
   "repository": "https://github.com/lethaltoast/vcOS",
-  "releaseAsset": "vcOS-v1.0.2.zip",
+  "releaseAsset": "vcOS-v1.1.0.zip",
   "installTarget": "vodka-mods",
   "files": [
     "install-vcos.ps1",
@@ -27,9 +27,10 @@
   "dependencies": [
     {
       "id": "vise",
-      "name": "VISE (VI Script Engine)",
+      "name": "VISE (VI Script Engine) v1.2.0+",
+      "version": ">=1.2.0",
       "required": true,
-      "notes": "Requires VISE v0.9.5+ for Luau native execution and ABI 1.3 event bus."
+      "notes": "Requires VISE v1.2.0+ (ABI 1.11) for native Pause -> Settings ('vcOS Profiler'), TimeCycle Blackout, Vehicle Durability, and phone.screen_state()."
     }
   ],
   "postInstall": {
